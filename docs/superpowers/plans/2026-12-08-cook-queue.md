@@ -140,7 +140,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 
 **Files:**
 - Create: `SurvivalLog.CookQueue/StoveRunner.cs`
-- Modify: `SurvivalLog.CookQueue/CookQueuePlugin.cs`（`QueueTicker.Update` 里调 `StoveRunner.FastPoll()`；临时加配置 `[Dev] SelfTestRecipe`，int，默认 0）
+- Modify: `SurvivalLog.CookQueue/CookQueuePlugin.cs`（`QueueTicker.Update` 里调 `StoveRunner.FastPoll()`。点检用的配置 `[Dev] SelfTestRecipe` Task 2 已经加好，直接用）
 - Modify: `SurvivalLog.CookQueue/DESIGN.md`（运行器节）
 
 **Interfaces:**
