@@ -129,7 +129,7 @@ QueueState.ReservedItemIds          // 所有灶台、所有任务的记账并�
 
 1. 玩家在菜谱书某一行点「排队」。每点一次是 1 份；同一个菜谱已经有排队中的任务，就给那个任务加 1 份。
 2. C# 侧 `Enqueue(recipeId)`：
-   - **菜谱能不能在这个灶台做**：已解锁、在灶台的 `AllowedRecipes` 里、食材件数不超过 `MaxFoodCount`。任何一条不满足，这一行不显示「排队」按钮。「已解锁」直接用官方页面自己的判断（菜谱行的 `craftLocked`），后两项由 C# 判定后随快照发给页面。
+   - **菜谱能不能在这个灶台做**：不是黑暗料理、已解锁、在灶台的 `AllowedRecipes` 里、食材件数不超过 `MaxFoodCount`。任何一条不满足，这一行不显示「排队」按钮。「已解锁」直接用官方页面自己的判断（菜谱行的 `craftLocked`），后两项由 C# 判定后随快照发给页面。
    - 为这 1 份选料（§5.3），只在没被记账的食材里选。选不齐就拒绝，飘字「食材不足，无法加入（缺：鱼）」。
    - 建任务或加份数，记账并集重建。
    - 飘字「已加入烹饪队列：香煎鱼（食材已记账，还在原处）」。
@@ -139,7 +139,7 @@ QueueState.ReservedItemIds          // 所有灶台、所有任务的记账并�
 
 ### 5.3 选料口径
 
-- **取料池**：队长背包 → 家中储物容器（柜子、冰箱）。容器清单用官方 `AgentManager.GetFurnituresWithBag(homeMapId, true, false, false)` 枚举，排除非储物的功能包和功能家具——名单取制作队列 `MaterialPicker` 和 CabinetEverywhere 的实证清单（无人机货舱与中控台、备料格、材料堆、围栏、吊篮、门窗床、垃圾桶、厨房电器与机器功能槽、酿酒桶等），另外烹饪家电（`Config_Furniture.CookFurnitureID > 0`）和堆肥箱（`ItemManager.IsCompostBin`）一律不收。任何灶台的台面都不参与（前台工作区保护，制作队列同款裁定）。
+- **取料池**：队长背包 → 家中储物容器（柜子、冰箱）。容器清单用官方 `AgentManager.GetFurnituresWithBag(homeMapId, true, false, false)` 枚举，排除非储物的功能包和功能家具——名单取制作队列 `MaterialPicker` 和 CabinetEverywhere 的实证清单（无人机货舱与中控台、备料格、材料堆、围栏、吊篮、门窗床、垃圾桶、厨房电器与机器功能槽、酿酒桶等），另外烹饪家电（`Config_Furniture.CookFurnitureID > 0`）和堆肥箱（`CompostConfig.IsCompostBin`）一律不收。任何灶台的台面都不参与（前台工作区保护，制作队列同款裁定）。
 - **准入条件**（官方填装同款）：`Category == 1`、`CanCook`、`CutProductId <= 0`、未 `Locked`。另外已变质的食材不选（有过保质期、剩余为 0）——官方填装不看这一条，队列自己加的，免得把一道菜做废。
 - **固定菜谱**（`SpecificItems` 非空）：每个 configId 取 1 个实例。
 - **标签菜谱**（`TagCombo` 非空）：`TagCombo` 里每个标签就是物品的 `SubCategory`，每个标签取 1 个 `SubCategory` 相等的实例。档位规则对齐官方：相对菜谱的 `Tier`，先取同档，没有再取更低档，不取更高档；`Tier == 0` 不限档。档位按价格分（§3）。同类候选里优先剩余保质期最短的。
