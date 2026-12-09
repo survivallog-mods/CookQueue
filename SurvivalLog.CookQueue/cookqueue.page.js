@@ -59,9 +59,9 @@
         '<div class="cq-list" id="cq-list"></div><div class="cq-foot" id="cq-foot"></div>';
 
     var CK = {
-        data: null, allow: {}, doc: null, win: null, obs: null, name: '', sig: '', cmds: [],
+        data: null, allow: {}, byId: {}, doc: null, win: null, obs: null, on: false, name: '', sig: '', cmds: [],
         open: false, pend: {}, undrained: false, pendAt: 0, confirm: 0, confirmAt: 0,
-        done: 0, modalUntil: 0,
+        done: 0, doneAt: 0, cooking: false, hookedDoc: null, drawHook: null, modalHook: null,
 
         ui: function () { return page() ? 2 : 1; },
         drain: function () {
@@ -112,6 +112,8 @@
         if (CK.obs) CK.obs.disconnect();
         CK.obs = null;
         CK.name = null;
+        CK.on = false;
+        CK.byId = {};
         CK.doc = CK.win = null;
         CK.sig = '';
         CK.confirm = 0;
@@ -119,15 +121,16 @@
 
     function apply(d) {
         if (!CK.undrained) release();
-        if (d.done > CK.done) CK.modalUntil = Date.now() + 2000;
+        if (d.done > CK.done) CK.doneAt = Date.now();
         CK.done = d.done || 0;
+        CK.cooking = (d.stove && d.stove.phase === 'done') || (d.tasks || []).some(function (t) { return t.status === 'cooking'; });
         CK.data = d;
         CK.allow = {};
         var ids = d.allowed || [];
         for (var i = 0; i < ids.length; i++) CK.allow[ids[i]] = 1;
         if (ensure()) {
             show();
-            checkModal();
+            if (Date.now() - CK.doneAt < 2000) checkModal();
         }
     }
 
@@ -145,6 +148,8 @@
 
     function inject() {
         var doc = CK.doc;
+        CK.on = true;
+        hook();
         if (!doc.getElementById('cq-style')) {
             var style = doc.createElement('style');
             style.id = 'cq-style';
@@ -173,17 +178,72 @@
 
     function withdraw() {
         var doc = CK.doc, styled = !!doc.getElementById('cq-style');
+        unhook();
         each(doc.querySelectorAll('#cq-style, #cq-capsule, #cq-panel, .cq-enq'), function (el) { el.remove(); });
+        each(doc.querySelectorAll('#recipeList .book-item, #recipeList .recipe-variants'), function (el) { delete el.__cqId; });
+        CK.on = false;
+        CK.byId = {};
         CK.sig = '';
         CK.confirm = 0;
         if (styled) CK.win.dispatchEvent(new CK.win.Event('resize'));
     }
 
+    function hook() {
+        var win = CK.win;
+        if (CK.hookedDoc === CK.doc) return;
+        CK.hookedDoc = CK.doc;
+        CK.drawHook = wrap(win, 'renderRecipeListFromData', function (draw) {
+            return function (recipes) {
+                var out = draw.apply(this, arguments);
+                try {
+                    mark(recipes);
+                } catch (e) { }
+                return out;
+            };
+        });
+        CK.modalHook = wrap(win, 'showCookingModal', function (show) {
+            return function () {
+                if (CK.on && (CK.cooking || Date.now() - CK.doneAt < 3000)) return;
+                return show.apply(this, arguments);
+            };
+        });
+    }
+
+    function unhook() {
+        var win = CK.win;
+        if (win.renderRecipeListFromData === CK.drawHook) win.renderRecipeListFromData = CK.drawHook.orig;
+        if (win.showCookingModal === CK.modalHook) win.showCookingModal = CK.modalHook.orig;
+        CK.hookedDoc = null;
+    }
+
+    function wrap(win, name, make) {
+        var orig = win[name], fn = make(orig);
+        fn.orig = orig;
+        win[name] = fn;
+        return fn;
+    }
+
+    function mark(recipes) {
+        if (!CK.on) return;
+        recipes = recipes || [];
+        var nodes = CK.doc.getElementById('recipeList').children, byId = {}, owner = 0, index = 0, i, node, r;
+        for (i = 0; i < recipes.length; i++) byId[recipes[i].recipeId] = recipes[i];
+        for (i = 0; i < nodes.length; i++) {
+            node = nodes[i];
+            if (node.classList.contains('book-item')) {
+                r = recipes[index++];
+                owner = r ? r.recipeId : 0;
+                node.__cqId = owner;
+            } else if (node.classList.contains('recipe-variants')) node.__cqId = owner;
+        }
+        CK.byId = byId;
+    }
+
     function syncButtons() {
         var d = CK.data, doc = CK.doc;
         if (!d || !doc || !d.supported) return;
-        var list = doc.getElementById('recipeList'), nodes = list.children, recipes = CK.win.State.lastRecipes || [];
-        var vs = [], index = 0, i, k, node, row;
+        var nodes = doc.getElementById('recipeList').children, recipes = CK.win.State.lastRecipes || [];
+        var vs = [], index = 0, i, k, node, row, own;
         for (i = 0; i < nodes.length; i++) {
             node = nodes[i];
             if (node.classList.contains('book-item')) {
@@ -191,9 +251,11 @@
                 vs = r && r.variantCount > 1 ? variants(r) : [];
                 put(node, r && !r.craftLocked && !vs.length ? r.recipeId : 0);
             } else if (node.classList.contains('recipe-variants')) {
+                own = CK.byId[node.__cqId];
+                vs = own ? variants(own) : vs;
                 for (k = 0; k < node.children.length; k++) {
                     row = node.children[k];
-                    put(row, vs[k] && !vs[k].LockText && text(row, '.variant-cost') === String(vs[k].CostText || '').replace(/\|/g, ' · ') ? vs[k].RecipeId : 0);
+                    put(row, vs[k] && !vs[k].LockText && (own || text(row, '.variant-cost') === String(vs[k].CostText || '').replace(/\|/g, ' · ')) ? vs[k].RecipeId : 0);
                 }
                 vs = [];
             }
@@ -219,6 +281,7 @@
     }
 
     function resolve(recipes, row, index) {
+        if (CK.byId[row.__cqId]) return CK.byId[row.__cqId];
         var name = text(row, '.book-nm'), locked = row.classList.contains('craft-locked'), hit = null;
         if (same(recipes[index], name, locked)) return recipes[index];
         for (var i = 0; i < recipes.length; i++) {
@@ -384,7 +447,7 @@
             CK.sig = '';
             render();
         }
-        if (now < CK.modalUntil) checkModal();
+        if (now - CK.doneAt < 2000) checkModal();
     }
 
     function text(el, selector) {

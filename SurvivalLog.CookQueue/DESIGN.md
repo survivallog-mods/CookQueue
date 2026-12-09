@@ -353,16 +353,18 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
   - 胶囊 `#cq-capsule`：一个按钮，挂在 `#recipePanelTitle` 末尾，点它开关队列面板。里面的徽章数是任务数，不是份数。
   - 面板 `#cq-panel`：挂在 `#cookingSystem` 里，绝对定位在左侧垂直居中，宽 274，盖住左栏背包区，不挡中间的操作台和右栏菜谱书。默认收起，开合状态在会话内记住，页面重建后照旧。层级 `z-index: 160`：背包格子里的物品运行时是 10、悬停 100（官方样式表里写的是悬停 150），面板必须盖在它们上面，否则物品会浮在面板上、抢走点击；160 低于官方的操作台遮罩 200、引导层 300、成品窗 1000、提示 2000。原型的 5 只是静态示意图的取值，没有物品可比。冰箱引导（60）会被打开的面板盖住，收起面板就露出来。
   - 「排队」按钮 `.cq-enq`：加在菜谱行的行尾，排在官方的「填装 / 就绪」标签之后；白色描边，和金色的「填装」区分开。
-- `supported` 为 false（火锅、口粮压制机这类非普通模式的灶台）时把样式、胶囊、面板和全部「排队」按钮撤掉，再派发一次 `resize`，页面上不留任何注入痕迹。快照到来之前也不注入任何东西。
-- 页面上的只读取数口（不写官方状态，除 `closeModal` 外不调官方函数）：
+- `supported` 为 false（火锅、口粮压制机这类非普通模式的灶台）时把样式、胶囊、面板和全部「排队」按钮撤掉，两个页面函数换回原函数，行上的标记删掉，再派发一次 `resize`，页面上不留任何注入痕迹。快照到来之前也不注入任何东西。
+- 用到的页面全局和函数（不写官方的状态）。其中两个页面函数被包了一层，包装里原函数照调，`supported` 变回 false 时换回原函数：
 
 | 页面上的东西 | 用途 |
 |---|---|
-| `State.lastRecipes` | 当前行是哪个菜谱：`recipeId`、`name`、`craftLocked`、`variantCount`、`variantsJson` |
+| `renderRecipeListFromData(recipes)`（包一层） | 官方每画完一次列表，给行和变体容器打上菜谱标记 |
+| `showCookingModal(products)`（包一层） | 队列占着灶台时不让官方成品窗弹出来 |
+| `State.lastRecipes` | 没有标记的行按下标对应：`recipeId`、`name`、`craftLocked`、`variantCount`、`variantsJson` |
 | `State.workbenchName` | 灶台状态条里的灶台名（「柴火灶 · 燃料」） |
 | `#recipeList`、`.book-item`、`.book-nm`、`.recipe-variants`、`.variant-row`、`.variant-cost` | 挂「排队」的落点和核对用的文字 |
 | `#recipePanelTitle`、`#cookingSystem` | 胶囊、面板的落点 |
-| `#modalOverlay`、`closeModal()` | 官方成品窗 |
+| `#modalOverlay`、`closeModal()` | 官方成品窗（第二道防线） |
 | 窗口 `resize` 事件 | 让官方整页适配重新量 |
 
 ### 8.2 页面协议（js ↔ C#）
@@ -393,12 +395,14 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - 脚本常驻 Root，每 250 毫秒一拍：看烹饪页在不在、换没换文档，并处理三件定时的事（成品窗窗口、取消确认超时、按钮等待超时）。快照到达时页面在就立刻挂，不等下一拍。
 - 页面重建（关了再开、Root 重载 iframe）后新文档里什么都没有：挂上去时用上一份快照直接重画，不等下一次推送。换文档必然重置渲染签名。换的要是另一个灶台，签名里有灶台 id，通道马上会推新的。
 - 「排队」按钮的重挂用 `MutationObserver` 监听 `#recipeList` 的直接子节点变化（官方每次重绘都是清空再重建）。回调在官方重绘之后、下一次绘制之前跑，按钮不闪也不重复。不开 `subtree`。
-- 某一行是哪个菜谱：`#recipeList` 里第 i 个 `.book-item` 对应页面的 `State.lastRecipes[i]`，并按菜名和是否锁定核对。核对不上（别的 mod 把行重新排过序——CabinetEverywhere 的 `CookingFx` 排序标签只挪 DOM、不改 `State.lastRecipes`）时按菜名找：同菜名、锁定状态相同且只有这一条才算对上，对不上或有歧义就不放按钮。合并条目展开后的第 k 个 `.variant-row` 对应 `JSON.parse(r.variantsJson)[k]`，再核对这一行的食材文字和这条配方的 `CostText` 一致才放按钮。
+- 某一行是哪个菜谱，以标记为准。页面的 `renderRecipeListFromData` 是顶层函数，页面里都按全局名字调它，所以包了一层：先调原函数，它一返回就给第 i 个 `.book-item` 打上 `recipes[i].recipeId`，给每个 `.recipe-variants` 容器打上它所属那条的 `recipeId`，并把这次的 `recipes` 留一份查 `variantsJson`。原函数返回的那一刻 DOM 顺序和参数一定一致：别的 mod 要重排得等 `MutationObserver`，那是这一轮脚本跑完以后的事；之后节点被挪走，标记跟着节点走。标记是节点上的一个 JS 属性（`__cqId`），不写 HTML 属性。CabinetEverywhere 的 `CookingFx` 排序标签只挪 DOM、不改 `State.lastRecipes`，靠下标或菜名都会错位。
+- 没有标记的行（包装装上之前官方已经画好的那批）才按下标对应 `State.lastRecipes[i]`，并按菜名和是否锁定核对；核对不上就按菜名找唯一的一条，对不上或有歧义不放按钮。变体容器有标记时，第 k 个 `.variant-row` 就是 `JSON.parse(r.variantsJson)[k]`（`r` 取容器标记的那条）；没有标记时才靠「紧跟在哪一行后面」加食材文字核对。注入之后官方每重绘一次（展开 / 收起、解锁、食材变化、语言包），整张列表就都有标记。
 - 放「排队」的条件：普通行 = 已解锁、不是合并条目（`variantCount > 1` 才是）、`recipeId` 在快照的 `allowed` 里；变体行 = 没有 `LockText`、`RecipeId` 在 `allowed` 里。不看够不够料：不够料的也放，点了由 C# 飘「食材不足」。折叠的合并条目本身不放。按钮的点击一律 `stopPropagation`，不触发官方行自己的「填装」。
 - 面板渲染分两路。结构签名 = 任务数组、供热类型和百分比、`phase`、在做的菜、`pause`、`resume`、`reserved`、正在确认取消的任务 id。没变只更新进度文本和进度条（「正在做：X N%」「烹饪中 N%」），不动列表；变了才整块重画。列表顺序照原型：烹饪中在前，挂起次之，排队中在后。
 - 点了之后到快照回来之前，被点的那个控件禁用（同一个菜谱的「排队」、那一行的取消键、「继续」各记一笔），防止连点重复入队。要等通道 `drain` 过一次之后的下一份快照才解除（防止比命令先到的快照把它提前放开）；3 秒等不到也解除，不会卡在禁用态。
 - 取消：排队中和挂起的点一次就发；烹饪中的第一次点只把这一行变成确认态（「再点一次确认停火（已烧的燃料不退）」），3 秒内再点才发，超时恢复。确认态在只更新进度的那一路上保留；命令发出后确认条立刻收起，取消被拒时不会留着。
-- 成品窗：快照的 `done` 比上一次大时起 2 秒窗口，窗口内每 250 毫秒看一次 `#modalOverlay`，显示着就调页面的 `closeModal()`；`done` 变化的那份快照到达时也立刻看一次。窗口外不管。
+- 成品窗分两道。第一道在弹出之前拦住：页面的 `showCookingModal` 是顶层函数，官方在结果消息里 `setTimeout(350)` 之后按全局名字调它，所以包一层——快照显示这个灶台上有队列的一份正在做（某个任务 `status` 是 cooking）、`phase` 是 `done`，或者 `done` 变大后的 3 秒之内，就不调原函数；其余原样调。判断用的是最近一份快照，在包装被调用的那一刻算。官方的成品窗只对当前打开的这个灶台弹，同一口锅就是队列这一锅，别的灶台的提示不走这里；弹窗之前的 `triggerEnhancedSuccessBurst()`（操作台上的成功动效）照常。
+- 第二道兜底：快照的 `done` 比上一次大之后的 2 秒内，每 250 毫秒看一次 `#modalOverlay`，显示着就调页面的 `closeModal()`；`done` 变化的那份快照到达时也立刻看一次。窗口之外任何快照都不碰成品窗。
 - 灶台名：页面给 `State.workbenchName` 可能晚于第一份快照，脚本每拍核对这个名字，变了重画状态条。
 
 ## 9. 临时点检入口（开发期，Task 8 删）
