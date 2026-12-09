@@ -185,6 +185,11 @@ public static class QueueState
         foreach (var c in s)
         {
             if (c == '"' || c == '\\') sb.Append('\\');
+            else if (c < 0x20)
+            {
+                sb.Append("\\u").Append(((int)c).ToString("x4"));
+                continue;
+            }
             sb.Append(c);
         }
         return sb.ToString();

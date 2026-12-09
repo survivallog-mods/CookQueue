@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -13,6 +14,7 @@ internal static class CookQueueUi
     private const string Tag = "[CookQueue.Ui] ";
     private static readonly Il2CppSystem.Type CookingUiType =
         Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Cooking));
+    private static readonly string[] ScriptParts = { "cookqueue.core.js", "cookqueue.rows.js", "cookqueue.panel.js" };
 
     private static string _bootstrap;
     private static bool _bootstrapTried;
@@ -26,6 +28,7 @@ internal static class CookQueueUi
     private static bool _supported;
     private static string _lastSig = "";
     private static readonly ConcurrentQueue<string> _inbox = new();
+    private static readonly Dictionary<string, string> _warned = new();
     private static Il2CppSystem.Action<string> _ackCb;
     private static Il2CppSystem.Action<string> _drainCb;
     private static Il2CppSystem.Action<string> _probeCb;
@@ -39,9 +42,9 @@ internal static class CookQueueUi
         {
             Poll();
         }
-        catch
+        catch (Exception e)
         {
-            _live = false;
+            Warn("轮询", e);
             _nextPoll = UnityEngine.Time.unscaledTime + 2f;
         }
     }
@@ -58,20 +61,26 @@ internal static class CookQueueUi
         if (_bootstrap == null) return;
 
         _drainCb ??= Cb(OnDrain);
-        try { web.ExecuteJavaScript("window.__CK__&&__CK__.drain()", _drainCb); } catch { }
+        try { web.ExecuteJavaScript("window.__CK__&&__CK__.drain()", _drainCb); }
+        catch (Exception e) { Warn("取命令", e); }
         if (_live)
         {
             _probeCb ??= Cb(OnProbe);
-            try { web.ExecuteJavaScript("window.__CK__?__CK__.ui():0", _probeCb); } catch { _live = false; }
+            try { web.ExecuteJavaScript("window.__CK__?__CK__.ui():0", _probeCb); }
+            catch (Exception e) { Warn("探活", e); _live = false; }
         }
         else if (UnityEngine.Time.unscaledTime >= _nextBoot)
         {
             _nextBoot = UnityEngine.Time.unscaledTime + 1f;
             _ackCb ??= Cb(OnAck);
-            var boot = _bootstrap.TrimEnd(';', ' ', '\r', '\n', '\t');
-            try { web.ExecuteJavaScript("(window.__CK__||(" + boot + "),window.__CK__?'CK_OK':'CK_BAD')", _ackCb); } catch { }
+            try { web.ExecuteJavaScript("(window.__CK__||(" + _bootstrap + "),window.__CK__?'CK_OK':'CK_BAD')", _ackCb); }
+            catch (Exception e) { Warn("注入", e); }
         }
-        if (_uiVisible) Push(web, false);
+        if (_uiVisible)
+        {
+            try { Push(web, false); }
+            catch (Exception e) { Warn("推送", e); }
+        }
     }
 
     private static Il2CppSystem.Action<string> Cb(Action<string> fn) =>
@@ -138,6 +147,7 @@ internal static class CookQueueUi
     private static void Handle(string cmd, long stoveId)
     {
         string op = ExtractStr(cmd, "op");
+        if (op == "refresh") return;
         if (op == "enqueue")
         {
             StoveRunner.Enqueue(stoveId, ExtractInt(cmd, "recipeId"), out var msg);
@@ -187,7 +197,8 @@ internal static class CookQueueUi
         _lastSig = sig;
         var snap = QueueState.SnapshotJson(stoveId, view, IngredientPicker.ItemName);
         _ackCb ??= Cb(OnAck);
-        try { web.ExecuteJavaScript("window.__CK__&&__CK__.setData(" + QuoteJs(snap) + ")", _ackCb); } catch { }
+        try { web.ExecuteJavaScript("window.__CK__&&__CK__.setData(" + QuoteJs(snap) + ")", _ackCb); }
+        catch (Exception e) { Warn("推送", e); }
     }
 
     private static void Push(bool force)
@@ -197,7 +208,14 @@ internal static class CookQueueUi
             var web = GetWebView();
             if (web != null) Push(web, force);
         }
-        catch { }
+        catch (Exception e) { Warn("推送", e); }
+    }
+
+    private static void Warn(string step, Exception e)
+    {
+        if (_warned.TryGetValue(step, out var last) && last == e.Message) return;
+        _warned[step] = e.Message;
+        CookQueuePlugin.Log.LogWarning(Tag + step + "异常: " + e.Message);
     }
 
     private static bool FillAllowed(long stoveId)
@@ -289,8 +307,15 @@ internal static class CookQueueUi
         try
         {
             var asm = Assembly.GetExecutingAssembly();
-            using var sr = new StreamReader(asm.GetManifestResourceStream(asm.GetName().Name + ".cookqueue.page.js"));
-            return sr.ReadToEnd();
+            var sb = new StringBuilder();
+            foreach (var part in ScriptParts)
+            {
+                using var sr = new StreamReader(asm.GetManifestResourceStream(asm.GetName().Name + "." + part));
+                var text = sr.ReadToEnd().TrimEnd(';', ' ', '\r', '\n', '\t');
+                if (sb.Length > 0) sb.Append(',');
+                sb.Append(text);
+            }
+            return sb.ToString();
         }
         catch (Exception e)
         {
