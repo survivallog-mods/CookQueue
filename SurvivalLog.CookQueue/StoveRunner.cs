@@ -22,6 +22,7 @@ internal static class StoveRunner
     private const string BlockDark = "灶台把这道菜判成了黑暗料理";
     private const string BlockStart = "灶台拒绝开火";
     private const string BlockInterrupted = "烹饪被打断：食材被取走";
+    private const float RetrySeconds = 2f;
 
     private sealed class Active
     {
@@ -31,13 +32,23 @@ internal static class StoveRunner
 
     private static readonly Dictionary<long, Active> _active = new();
     private static readonly Dictionary<long, CookTask> _pending = new();
+    private static readonly Dictionary<int, float> _retryAt = new();
     private static readonly List<(long Id, Furniture F, CookingComponent C)> _idle = new();
+    private static readonly string[] AutoPauses = { PauseFuel, PausePower, PauseBag, PauseBench };
     private static Il2CppSystem.Type _cookingUiType;
     private static BattleLogicWorld _world;
     private static float _nextPoll;
     private static float _detectAt;
     private static bool _uiOpen;
     private static long _uiStoveId;
+
+    public static bool Enqueue(long furnitureId, int recipeId, out string msg) =>
+        QueueCommands.Enqueue(furnitureId, recipeId, out msg);
+
+    public static bool Cancel(long furnitureId, int taskId, out string msg) =>
+        QueueCommands.Cancel(furnitureId, taskId, out msg);
+
+    public static bool Resume(long furnitureId) => QueueCommands.Resume(furnitureId);
 
     public static void FastPoll()
     {
@@ -63,6 +74,7 @@ internal static class StoveRunner
         QueueState.ClearAll();
         _active.Clear();
         _pending.Clear();
+        _retryAt.Clear();
     }
 
     private static void Poll()
@@ -107,9 +119,7 @@ internal static class StoveRunner
         if (comp.State != CookingState.Idle) return;
         if (StoveOps.Bench(f).Count != 0) { Pause(stove, PauseBench); return; }
         if (!StoveOps.HeatOk(comp, cfg, out var why)) { Pause(stove, why); return; }
-        Lift(stove, PauseFuel);
-        Lift(stove, PausePower);
-        Lift(stove, PauseBench);
+        LiftAuto(stove);
         var next = stove.Tasks.Find(x => x.Status == TaskStatus.Queued);
         if (next != null) Dispatch(f, stove, next, comp, cfg);
     }
@@ -128,7 +138,7 @@ internal static class StoveRunner
         if (!StoveOps.CanCollect(f)) { Pause(stove, PauseBag); return; }
         StoveOps.Collect(f);
         _pending.Remove(id);
-        FinishPortion(stove, t);
+        FinishPortion(stove, t, true);
         Lift(stove, PauseBag);
         Info("收尾 #" + t.TaskId + " " + t.DishName + (t.Left > 0 ? "：成品已领取，剩余 " + t.Left + " 份" : "：成品已领取，全部完成"));
     }
@@ -136,8 +146,7 @@ internal static class StoveRunner
     private static void SyncHeat(StoveQueue stove, CookingComponent comp, Config_FurnitureCook cfg)
     {
         if (!StoveOps.HeatOk(comp, cfg, out var why)) { Pause(stove, why); return; }
-        Lift(stove, PauseFuel);
-        Lift(stove, PausePower);
+        LiftAuto(stove);
     }
 
     private static void Recover(StoveQueue stove)
@@ -145,8 +154,11 @@ internal static class StoveRunner
         foreach (var t in stove.Tasks)
         {
             if (t.Status != TaskStatus.Blocked || NoRetry(t.BlockedReason)) continue;
-            var groups = IngredientPicker.Pick(t.RecipeId, t.Left, Claimed(t), out _, out _);
+            if (_retryAt.TryGetValue(t.TaskId, out var at) && Time.unscaledTime - at < RetrySeconds) continue;
+            _retryAt[t.TaskId] = Time.unscaledTime;
+            var groups = IngredientPicker.Pick(t.RecipeId, t.Left, QueueCommands.Claimed(t), out _, out _);
             if (groups.Count == 0) continue;
+            _retryAt.Remove(t.TaskId);
             t.ReserveGroups.Clear();
             t.ReserveGroups.AddRange(groups);
             t.BlockedReason = "";
@@ -157,7 +169,7 @@ internal static class StoveRunner
     }
 
     private static bool NoRetry(string reason) =>
-        reason == BlockGone || reason == BlockReject || reason == BlockDark || reason == BlockStart;
+        reason == BlockGone || reason == BlockMove || reason == BlockReject || reason == BlockDark || reason == BlockStart;
 
     private static void Dispatch(Furniture f, StoveQueue stove, CookTask t, CookingComponent comp, Config_FurnitureCook cfg)
     {
@@ -194,10 +206,11 @@ internal static class StoveRunner
 
     private static bool Repick(CookTask t)
     {
-        var groups = IngredientPicker.Pick(t.RecipeId, t.Left, Claimed(t), out _, out var missing);
+        var groups = IngredientPicker.Pick(t.RecipeId, t.Left, QueueCommands.Claimed(t), out _, out var missing);
         if (groups.Count == 0)
         {
-            Block(t, BlockShortage + Lack(missing));
+            _retryAt[t.TaskId] = Time.unscaledTime;
+            Block(t, BlockShortage + QueueCommands.Lack(missing));
             return false;
         }
         t.ReserveGroups.Clear();
@@ -260,17 +273,17 @@ internal static class StoveRunner
             Info("打断 #" + t.TaskId + "：台面剩 " + mine.Count + "/" + rec.BenchIds.Count + " 件，退回背包 " + ok + " 件");
             return;
         }
-        Pause(stove, PauseManual);
-        Pop("这一份已停止，食材退回背包");
+        Pause(stove, PauseManual, false);
+        Pop(ok == mine.Count ? "这一份已停止，食材退回背包" : "这一份已停止，有食材留在灶台台面（背包放不下）");
         Info("手动停止 #" + t.TaskId + " " + t.DishName + "：食材退回背包 " + ok + " 件");
-        FinishPortion(stove, t);
+        FinishPortion(stove, t, false);
     }
 
-    private static void FinishPortion(StoveQueue stove, CookTask t)
+    private static void FinishPortion(StoveQueue stove, CookTask t, bool done)
     {
         if (t.ReserveGroups.Count > 0) t.ReserveGroups.RemoveAt(0);
         t.Left--;
-        stove.Done++;
+        if (done) stove.Done++;
         QueueState.SyncReservedIds();
         if (t.Left > 0)
         {
@@ -278,74 +291,22 @@ internal static class StoveRunner
             return;
         }
         QueueState.Remove(stove.FurnitureId, t.TaskId);
+        TasksChanged(stove, t);
     }
 
-    public static bool Enqueue(long furnitureId, int recipeId, out string msg)
+    internal static void TasksChanged(StoveQueue stove, CookTask t)
     {
-        msg = "这个灶台做不了这道菜";
-        var f = StoveOps.FindStove(furnitureId);
-        var comp = f == null ? null : StoveOps.Comp(f);
-        var cfg = comp == null ? null : StoveOps.CookCfg(comp);
-        if (cfg == null || cfg.CookMode != 0 || !IngredientPicker.StoveAllows(recipeId, cfg)) return false;
-        var groups = IngredientPicker.Pick(recipeId, 1, Claimed(null), out var fail, out var missing);
-        if (groups.Count == 0)
-        {
-            msg = fail == PickFail.BigStack ? "有食材是整堆的，先拆堆再排队" : "食材不足，无法加入" + Lack(missing);
-            return false;
-        }
-        var stove = QueueState.Stove(furnitureId);
-        var t = stove.Tasks.Find(x => x.RecipeId == recipeId && x.Status == TaskStatus.Queued);
-        if (t == null)
-        {
-            t = new CookTask { RecipeId = recipeId, DishName = DishName(recipeId), IconId = recipeId, Left = 1, Total = 1, Status = TaskStatus.Queued };
-            QueueState.Add(stove, t);
-        }
-        else
-        {
-            t.Left++;
-            t.Total++;
-        }
-        t.ReserveGroups.Add(groups[0]);
-        QueueState.SyncReservedIds();
-        msg = "已加入烹饪队列：" + t.DishName + "（食材已记账，还在原处）";
-        Info("入队 #" + t.TaskId + " " + t.DishName + " ×" + t.Left + "（灶台 " + Hex(furnitureId) + "）");
-        return true;
+        _retryAt.Remove(t.TaskId);
+        if (stove.Tasks.Count == 0) LiftAuto(stove);
     }
 
-    public static bool Cancel(long furnitureId, int taskId, out string msg)
-    {
-        msg = "";
-        var stove = QueueState.Find(furnitureId);
-        var t = stove?.Tasks.Find(x => x.TaskId == taskId);
-        if (t == null) return false;
-        if (t.Status != TaskStatus.Cooking)
-        {
-            QueueState.Remove(furnitureId, taskId);
-            msg = "已取消，食材没动过";
-            Info("取消 #" + taskId + " " + t.DishName + "：没开工，食材没动过");
-            return true;
-        }
-        if (!_active.TryGetValue(furnitureId, out var rec) || rec.Task != t) return false;
-        var f = StoveOps.FindStove(furnitureId);
-        var comp = f == null ? null : StoveOps.Comp(f);
-        if (comp == null || comp.HasPendingProduct) return false;
-        StoveOps.Stop(f);
-        var mine = OnBench(f, rec.BenchIds);
-        int ok = StoveOps.ReturnToBag(f, mine);
-        _active.Remove(furnitureId);
-        QueueState.Remove(furnitureId, taskId);
-        msg = ok == mine.Count ? "已停火，食材退回背包" : "已停火，有食材留在灶台台面（背包放不下）";
-        Info("取消 #" + taskId + " " + t.DishName + "：停火，食材退回背包 " + ok + "/" + mine.Count + " 件");
-        return true;
-    }
+    internal static bool IsPending(long furnitureId, CookTask t) =>
+        _pending.TryGetValue(furnitureId, out var p) && p == t;
 
-    public static bool Resume(long furnitureId)
-    {
-        var stove = QueueState.Find(furnitureId);
-        if (stove == null || stove.PauseReason != PauseManual) return false;
-        Lift(stove, PauseManual);
-        return true;
-    }
+    internal static List<long> ActiveBench(long furnitureId, CookTask t) =>
+        _active.TryGetValue(furnitureId, out var r) && r.Task == t ? r.BenchIds : null;
+
+    internal static void DropActive(long furnitureId) => _active.Remove(furnitureId);
 
     public static bool StoveView(long furnitureId, out StoveView view)
     {
@@ -368,20 +329,6 @@ internal static class StoveRunner
         return true;
     }
 
-    private static Dictionary<long, int> Claimed(CookTask self)
-    {
-        var claimed = new Dictionary<long, int>();
-        foreach (var stove in QueueState.Stoves.Values)
-            foreach (var t in stove.Tasks)
-            {
-                if (t == self) continue;
-                foreach (var group in t.ReserveGroups)
-                    foreach (var id in group)
-                        claimed[id] = claimed.TryGetValue(id, out var n) ? n + 1 : 1;
-            }
-        return claimed;
-    }
-
     private static bool Lost(List<long> ids)
     {
         try
@@ -399,7 +346,7 @@ internal static class StoveRunner
         catch { return true; }
     }
 
-    private static List<ItemData> OnBench(Furniture f, List<long> ids)
+    internal static List<ItemData> OnBench(Furniture f, List<long> ids)
     {
         var mine = new List<ItemData>();
         foreach (var item in StoveOps.Bench(f))
@@ -410,25 +357,20 @@ internal static class StoveRunner
     private static string Names(List<long> ids) =>
         string.Join("、", ids.Select(x => IngredientPicker.ItemName(x) ?? Hex(x)));
 
-    private static string DishName(int recipeId)
-    {
-        var recipe = IngredientPool.CM()?.Get_Config_CookingRecipe(recipeId);
-        if (recipe == null) return "菜谱" + recipeId;
-        return string.IsNullOrEmpty(recipe.RecipeName_Local) ? recipe.RecipeName : recipe.RecipeName_Local;
-    }
-
-    private static string Lack(string missing) =>
-        string.IsNullOrEmpty(missing) ? "" : "（缺：" + missing + "）";
-
-    private static void Pause(StoveQueue stove, string reason)
+    private static void Pause(StoveQueue stove, string reason, bool pop = true)
     {
         if (stove.PauseReason == reason) return;
         stove.PauseReason = reason;
-        Pop("队列已暂停：" + reason);
+        if (pop) Pop("队列已暂停：" + reason);
         Info(Hex(stove.FurnitureId) + " 进入暂停：" + reason);
     }
 
-    private static void Lift(StoveQueue stove, string reason)
+    private static void LiftAuto(StoveQueue stove)
+    {
+        foreach (var reason in AutoPauses) Lift(stove, reason);
+    }
+
+    internal static void Lift(StoveQueue stove, string reason)
     {
         if (stove.PauseReason != reason) return;
         stove.PauseReason = "";
@@ -490,10 +432,10 @@ internal static class StoveRunner
         catch (Exception e) { Warn("飘字", e); }
     }
 
-    private static void Info(string text) => CookQueuePlugin.Log.LogInfo("[CookQueue.Runner] " + text);
+    internal static void Info(string text) => CookQueuePlugin.Log.LogInfo("[CookQueue.Runner] " + text);
 
     private static void Warn(string step, Exception e) =>
         CookQueuePlugin.Log.LogWarning("[CookQueue.Runner] " + step + "异常: " + e.Message);
 
-    private static string Hex(long id) => "0x" + id.ToString("X");
+    internal static string Hex(long id) => "0x" + id.ToString("X");
 }
