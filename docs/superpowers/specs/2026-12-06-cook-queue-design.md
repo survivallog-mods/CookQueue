@@ -243,11 +243,11 @@ QueueState.ReservedItemIds          // 所有灶台、所有任务的记账并�
 
 ```
 {"stove":{"heat":"fuel","heatPct":80,"phase":"cooking","cooking":"香煎鱼","progress":45},
- "supported":true,"pause":"","resume":false,"reserved":3,"done":7,"allowed":[7101,7102],
+ "stoveId":"12345","supported":true,"pause":"","resume":false,"reserved":3,"done":7,"allowed":[7101,7102],
  "tasks":[{"id":1,"name":"香煎鱼","icon":7101,"left":2,"total":3,"status":"queued","reason":"","inged":["鱼","盐"]}]}
 ```
 
-  `supported` 为 false 表示这个灶台不是普通模式（火锅、口粮压制机），页面撤掉全部注入元素和样式；`status` 取值 queued / cooking / blocked；`phase` 取值 idle / cooking / done；`heat` 取值 fuel / power；`resume` 为 true 时暂停提示条上显示「继续」按钮；`done` 是这个灶台上队列做完的份数（只增不减），页面用它判断「刚有一份出锅」来关掉官方成品窗，基准按灶台分别记、换灶台时重置，不跨灶台比较；`allowed` 是这个灶台上可以排队的菜谱 id 列表（已解锁之外的三项条件由 C# 判定，界面上未解锁的行由页面的 `craftLocked` 判定），页面只给列表里的菜谱画「排队」按钮。
+  `supported` 为 false 表示这个灶台不是普通模式（火锅、口粮压制机），页面撤掉全部注入元素和样式；`status` 取值 queued / cooking / blocked；`phase` 取值 idle / cooking / done；`heat` 取值 fuel / power；`resume` 为 true 时暂停提示条上显示「继续」按钮；`done` 是这个灶台上队列做完的份数（只增不减），页面用它判断「刚有一份出锅」来关掉官方成品窗，基准按灶台分别记、换灶台时重置，不跨灶台比较——页面认灶台只看快照自带的 `stoveId`（灶台家具实例 id，字符串），不读官方页面里的灶台身份（本 mod 的快照和官方给页面换身份的数据包谁先到并不确定）；记录比新值大时（读档、切档后 C# 那边清零）压到新值；`allowed` 是这个灶台上可以排队的菜谱 id 列表（已解锁之外的三项条件由 C# 判定，界面上未解锁的行由页面的 `craftLocked` 判定），页面只给列表里的菜谱画「排队」按钮。
 
 ### 5.10 生命周期与还原
 

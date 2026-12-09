@@ -200,7 +200,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 - 页面协议（js ↔ C#）：
   - 探活：C# 执行 `window.__CK__?__CK__.ui():0`，回 `2` = 烹饪界面可见，`1` = 脚本在但界面没开，其它 = 脚本丢了
   - 取命令：C# 执行 `window.__CK__&&__CK__.drain()`，回 JSON 数组 `[{"op":"enqueue","recipeId":7101}]`、`[{"op":"cancel","id":3}]`、`[{"op":"resume"}]`、`[{"op":"refresh"}]`（脚本绑定后发一次，C# 直接返回，只为换来一次快照推送）
-  - 推数据：C# 执行 `window.__CK__&&__CK__.setData(<快照 JSON>)`
+  - 推数据：C# 执行 `window.__CK__&&__CK__.setData(<快照 JSON>)`（快照带 `stoveId`，页面只按它认灶台、给每台灶台各记一份 `done`）
 - C# 侧：`enqueue` / `cancel` / `resume` 调运行器后，把返回的 `msg` 用 `Ac_PopText_AddPopText.SendAction(msg)` 飘出来，并立刻回推一次快照。当前打开的灶台取 `ReduxUISystem.GetStateByUI(typeof(WebUI_Cooking))` 转 `State_Web_Cooking` 后的 `CurrentFurnitureId`。界面每换到一个灶台，就给这个灶台的 `StoveQueue.Allowed` 填 `IngredientPicker.AllowedRecipes(这个灶台的 CookCfg)`
 
 - [ ] **Step 1: CookQueueUi.cs——通道**——照制作队列 `QueueUi.cs` 的通道纪律：`ExecuteJavaScript` 用带回调的重载；bootstrap 拼接：每个脚本去掉尾部分号，脚本之间用逗号相接；脚本活着时每轮只发探针，探活失败才重发全文；命令经 `drain` 取回。快照签名 = 灶台 id + 每个任务的 `id:status:left` + `pause` + `phase` + 进度整数 + `done`，变了才推；界面没开不推
