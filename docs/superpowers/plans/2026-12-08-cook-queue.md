@@ -8,7 +8,7 @@
 
 **Tech Stack:** BepInEx IL2CPP（net6.0）+ Il2CppInterop + HotUpdate interop；界面注入照制作队列的通道（Vuplex WebView `ExecuteJavaScript` 带回调重载 + drain 命令队列）。
 
-**Spec:** `docs/superpowers/specs/2026-12-06-cook-queue-design.md`（v1.1，设计已批准）。决策依据：`docs/adr/0001-ingredients-stay-in-place-with-ledger.md`、`docs/adr/0002-drive-stove-vanilla-instance-notify.md`。界面与文案照原型 `design-proto/cook-queue-panel.html`。
+**Spec:** `docs/superpowers/specs/2026-12-06-cook-queue-design.md`（v1.1，设计已批准）。决策依据：`docs/adr/0001-ingredients-stay-in-place-with-ledger.md`、`docs/adr/0002-drive-stove-via-vanilla-instance-notify.md`。界面与文案照原型 `design-proto/cook-queue-panel.html`。
 
 ## Global Constraints
 
@@ -52,7 +52,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 - [ ] **Step 1: 建 csproj**——照抄制作队列的 csproj，去掉 `0Harmony` 引用，改程序集名和命名空间，`<Version>` 占位 `0.1.0`；`EmbeddedResource` 本任务只有 `modcenter.json`
 - [ ] **Step 2: 建 modcenter.json**——mcSpec 3，UTF-8 无 BOM，不写 `id` / `en` / `suite`；`display`「烹饪队列」、`summary` 一句话（烹饪任务排队后台执行，成品自动进背包）、`usage` 两段（「怎么用」三条、「提示」三条，内容取 spec §2 和原型横幅）、`groups: []`
 - [ ] **Step 3: 建 CookQueuePlugin.cs**——`Load()`：绑定 `CfgEnabled` → 赋 `Log` → `Enabled` 为 true 时 `ClassInjector.RegisterTypeInIl2Cpp<QueueTicker>()` 并挂到常驻 GameObject 上 → 打一条 `[CookQueue] ticker ready`；`Enabled` 为 false 时打一条后直接返回
-- [ ] **Step 4: 建 DESIGN.md**——功能定位一段、机制链四行（spec §5.4–§5.8 各一行）、指向 spec 和两份 ADR；CHANGELOG.md 空壳
+- [ ] **Step 4: 建 DESIGN.md**——功能定位一段、机制链（spec §5.4–§5.8 各一行）、指向 spec 和两份 ADR；CHANGELOG.md 空壳
 - [ ] **Step 5: 构建**——命令见 Global Constraints，Expected: 退出码 0，0 error
 - [ ] **Step 6: 实机点检**——dll 放进游戏 `BepInEx/plugins/`，启动进存档：日志有 `[CookQueue] ticker ready`；把 Enabled 改成 false 再启动：除了一行 `[CookQueue] Enabled=false，本会话不加载` 之外，没有任何 `[CookQueue]` 开头的日志
 - [ ] **Step 7: Commit** `feat：CookQueue 项目骨架（插件壳+ModCenter 清单）`
