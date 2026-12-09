@@ -18,11 +18,14 @@ public sealed class CookQueuePlugin : BasePlugin
 
     internal static new ManualLogSource Log;
     internal static ConfigEntry<bool> CfgEnabled;
+    internal static ConfigEntry<int> CfgSelfTest;
 
     public override void Load()
     {
         CfgEnabled = Config.Bind("General", "Enabled", true,
             "总开关（ModCenter 启停直写）：false = 不注册帧循环且零行为，等效卸载");
+        CfgSelfTest = Config.Bind("Dev", "SelfTestRecipe", 0,
+            "开发期点检入口（收尾任务会删）：非 0 时烹饪界面第一次打开后跑一遍点检；0 = 关");
 
         Log = base.Log;
 
@@ -49,5 +52,6 @@ internal sealed class QueueTicker : MonoBehaviour
 
     public void Update()
     {
+        SelfTestHarness.Tick();
     }
 }
