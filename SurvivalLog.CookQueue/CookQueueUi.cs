@@ -22,6 +22,7 @@ internal static class CookQueueUi
     private static float _nextPoll;
     private static float _nextBoot;
     private static long _stoveId;
+    private static long _allowedStoveId;
     private static bool _supported;
     private static string _lastSig = "";
     private static readonly ConcurrentQueue<string> _inbox = new();
@@ -159,7 +160,8 @@ internal static class CookQueueUi
             _stoveId = stoveId;
             _supported = false;
         }
-        if (QueueState.Find(stoveId) == null) FillAllowed(stoveId);
+        if (_allowedStoveId != stoveId || QueueState.Find(stoveId) == null)
+            _allowedStoveId = FillAllowed(stoveId) ? stoveId : 0;
         var view = default(StoveView);
         try
         {
@@ -198,14 +200,15 @@ internal static class CookQueueUi
         catch { }
     }
 
-    private static void FillAllowed(long stoveId)
+    private static bool FillAllowed(long stoveId)
     {
         try
         {
-            if (!StoveRunner.StoveUsable(stoveId, out _, out _, out var cfg)) return;
+            if (!StoveRunner.StoveUsable(stoveId, out _, out _, out var cfg)) return false;
             QueueState.Stove(stoveId).Allowed = IngredientPicker.AllowedRecipes(cfg);
+            return true;
         }
-        catch { }
+        catch { return false; }
     }
 
     private static long CurrentStoveId()
