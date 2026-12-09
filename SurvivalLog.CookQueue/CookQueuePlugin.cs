@@ -52,6 +52,7 @@ internal sealed class QueueTicker : MonoBehaviour
 
     public void Update()
     {
+        StoveRunner.FastPoll();
         SelfTestHarness.Tick();
     }
 }

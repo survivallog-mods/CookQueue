@@ -130,6 +130,25 @@ internal static class SelfTestHarness
         if (firstId != 0)
             try { LogStove(firstId); }
             catch (Exception e) { Warn("灶台", e); }
+        if (firstId != 0)
+            try { EnqueueSelfTest(firstId); }
+            catch (Exception e) { Warn("队列入队", e); }
+    }
+
+    private static void EnqueueSelfTest(int recipeId)
+    {
+        long stoveId = CurrentStoveId();
+        if (stoveId == 0)
+        {
+            CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 队列 入队：取不到当前灶台，跳过");
+            return;
+        }
+        for (int i = 0; i < 2; i++)
+        {
+            bool ok = StoveRunner.Enqueue(stoveId, recipeId, out var msg);
+            CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 队列 入队：" + msg);
+            if (!ok) break;
+        }
     }
 
     private static void LogStove(int recipeId)
