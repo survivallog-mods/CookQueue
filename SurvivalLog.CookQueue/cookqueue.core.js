@@ -7,7 +7,7 @@
 
     var CK = {
         parts: [], data: null, allow: {}, cmds: [], doc: null, win: null, obs: null,
-        on: false, broken: null, stove: 0, done: -1, doneAt: 0, cooking: false, firstSnapshot: false, lastDoc: null,
+        on: false, broken: null, stove: '', done: -1, doneAt: 0, cooking: false, firstSnapshot: false, lastDoc: null,
         pend: {}, undrained: false, pendAt: 0, hookedDoc: null, drawHook: null, modalHook: null,
 
         ui: function () { return page() ? 2 : 1; },
@@ -78,18 +78,18 @@
     function apply(d) {
         if (!ensure(true) || CK.broken === CK.doc) return;
         if (!CK.undrained) release();
-        var stove = stoveOf();
+        var stove = stoveOf(d);
         var cooking = (d.stove && d.stove.phase === 'done') || isCooking(d.tasks);
         if (stove !== CK.stove) CK.done = -1;
         var queueResult = CK.done >= 0 && d.done > CK.done;
         if (CK.firstSnapshot) {
             CK.firstSnapshot = false;
             if (stove !== CK.stove && CK.doc === CK.lastDoc) queueResult = false;
-            else if (stove !== 0 && doneOf[stove] !== undefined && d.done > doneOf[stove]) queueResult = true;
+            else if (doneOf[stove] !== undefined && d.done > doneOf[stove]) queueResult = true;
             else if (cooking) queueResult = true;
         }
         if (queueResult) CK.doneAt = Date.now();
-        if (stove !== 0) doneOf[stove] = d.done || 0;
+        if (stove) doneOf[stove] = d.done || 0;
         CK.stove = stove;
         CK.done = d.done || 0;
         CK.cooking = cooking;
@@ -104,12 +104,8 @@
         return (tasks || []).some(function (t) { return t.status === 'cooking'; });
     }
 
-    function stoveOf() {
-        try {
-            return CK.win.pot.getOwnerId() || 0;
-        } catch (e) {
-            return 0;
-        }
+    function stoveOf(d) {
+        return d.stoveId == null ? '' : String(d.stoveId);
     }
 
     function show() {

@@ -201,7 +201,11 @@ internal static class CookQueueUi
             web.ExecuteJavaScript("window.__CK__&&__CK__.setData(" + QuoteJs(snap) + ")", _ackCb);
             _lastSig = sig;
         }
-        catch (Exception e) { Warn("推送", e); }
+        catch (Exception e)
+        {
+            Warn("推送", e);
+            _lastSig = "";
+        }
     }
 
     private static void Push(bool force)
