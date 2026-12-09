@@ -21,15 +21,7 @@ internal static class StoveOps
 
     public static Config_FurnitureCook CookCfg(CookingComponent c) => c.GetCookFurnitureConfig();
 
-    public static List<ItemData> Bench(Furniture f)
-    {
-        var bench = new List<ItemData>();
-        var items = BenchItems(IngredientPool.IM(), f.InstanceId);
-        if (items == null) return bench;
-        for (int i = 0; i < items.Count; i++)
-            if (items[i] != null) bench.Add(items[i]);
-        return bench;
-    }
+    public static List<ItemData> Bench(Furniture f) => BenchList(IngredientPool.IM(), f.InstanceId);
 
     public static bool HeatOk(CookingComponent c, Config_FurnitureCook cfg, out string pauseReason)
     {
@@ -62,22 +54,35 @@ internal static class StoveOps
         return recipe.CookTime / (cfg.SpeedRate > 0 ? cfg.SpeedRate : 1f);
     }
 
-    public static bool MoveToBench(long furnId, List<long> ids, Dictionary<long, long> origOwner)
+    public static bool MoveToBench(long furnId, List<long> ids, Dictionary<long, long> origOwner, out List<long> benchIds)
     {
         var im = IngredientPool.IM();
-        var seen = BenchIds(im, furnId);
+        var seen = new HashSet<long>();
+        foreach (var item in BenchList(im, furnId)) seen.Add(item.InstanceId);
         var brought = new List<long>();
+        benchIds = new List<long>();
         foreach (var id in ids)
         {
-            long owner = OwnerOf(im, id);
+            var item = ItemOf(im, id);
+            if (item == null) break;
+            long owner = item.OwnerId;
+            int configId = item.ItemConfigId;
             if (owner == 0) break;
             origOwner[id] = owner;
             try { im.OnCookingQuickMoveSilent(id, owner, furnId); }
             catch { }
-            foreach (var benchId in BenchIds(im, furnId))
-                if (seen.Add(benchId)) { brought.Add(benchId); origOwner[benchId] = owner; }
+            long arrived = 0;
+            foreach (var benchItem in BenchList(im, furnId))
+            {
+                if (!seen.Add(benchItem.InstanceId)) continue;
+                brought.Add(benchItem.InstanceId);
+                origOwner[benchItem.InstanceId] = owner;
+                if (arrived == 0 && benchItem.ItemConfigId == configId) arrived = benchItem.InstanceId;
+            }
+            if (arrived == 0) break;
+            benchIds.Add(arrived);
         }
-        if (OnBench(im, furnId, ids) == ids.Count) return true;
+        if (benchIds.Count == ids.Count) return true;
         MoveBack(furnId, brought, origOwner);
         return false;
     }
@@ -157,10 +162,15 @@ internal static class StoveOps
         try { return ActionDispatcher.GetLeadingRoleAgentId(); } catch { return 0; }
     }
 
+    private static ItemData ItemOf(ItemManager im, long id)
+    {
+        try { return im.GetItemData(id); } catch { return null; }
+    }
+
     private static long OwnerOf(ItemManager im, long id)
     {
-        try { var item = im.GetItemData(id); return item == null ? 0 : item.OwnerId; }
-        catch { return 0; }
+        var item = ItemOf(im, id);
+        return item == null ? 0 : item.OwnerId;
     }
 
     private static int OnBench(ItemManager im, long furnId, IEnumerable<long> ids)
@@ -176,14 +186,14 @@ internal static class StoveOps
         try { return im.GetItemDataList(furnId); } catch { return null; }
     }
 
-    private static HashSet<long> BenchIds(ItemManager im, long furnId)
+    private static List<ItemData> BenchList(ItemManager im, long furnId)
     {
-        var ids = new HashSet<long>();
+        var bench = new List<ItemData>();
         var items = BenchItems(im, furnId);
-        if (items == null) return ids;
+        if (items == null) return bench;
         for (int i = 0; i < items.Count; i++)
-            if (items[i] != null) ids.Add(items[i].InstanceId);
-        return ids;
+            if (items[i] != null) bench.Add(items[i]);
+        return bench;
     }
 
     private static Il2CppSystem.Collections.Generic.List<int> IdList(int id)

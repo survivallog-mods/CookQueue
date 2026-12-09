@@ -159,9 +159,10 @@ internal static class SelfTestHarness
         var names = new string[ids.Count];
         for (int i = 0; i < ids.Count; i++) names[i] = StoveItemText(ids[i]);
         var origOwner = new Dictionary<long, long>();
+        var benchIds = new List<long>();
         try
         {
-            bool moved = StoveOps.MoveToBench(stoveId, ids, origOwner);
+            bool moved = StoveOps.MoveToBench(stoveId, ids, origOwner, out benchIds);
             var sb = new StringBuilder("[CookQueue.SelfTest] 灶台 搬上台面：").Append(moved)
                 .Append("（").Append(ids.Count).Append(" 件：");
             for (int i = 0; i < names.Length; i++)
@@ -169,17 +170,24 @@ internal static class SelfTestHarness
                 if (i > 0) sb.Append('、');
                 sb.Append(names[i]);
             }
-            CookQueuePlugin.Log.LogInfo(sb.Append("）").ToString());
+            sb.Append("），台面实例 ");
+            for (int i = 0; i < benchIds.Count; i++)
+            {
+                if (i > 0) sb.Append('、');
+                sb.Append(names[i]).Append("=0x").Append(benchIds[i].ToString("X"));
+            }
+            CookQueuePlugin.Log.LogInfo(sb.ToString());
+            LogSplit(ids, benchIds, names);
             if (!moved)
             {
-                Abort(stove, ids, origOwner);
+                Abort(stove, benchIds, origOwner);
                 return;
             }
             bool valid = StoveOps.Validate(stove, recipeId, cfg);
             CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 校验菜谱 " + recipeId + "：" + valid);
             if (!valid)
             {
-                Abort(stove, ids, origOwner);
+                Abort(stove, benchIds, origOwner);
                 return;
             }
             float duration = StoveOps.CookDuration(recipeId, cfg);
@@ -189,7 +197,7 @@ internal static class SelfTestHarness
                 + "，State=" + after.State + "，MatchedRecipeId=" + after.MatchedRecipeId + "，CookDuration=" + duration);
             if (!started)
             {
-                Abort(stove, ids, origOwner);
+                Abort(stove, benchIds, origOwner);
                 return;
             }
             _followStoveId = stoveId;
@@ -204,8 +212,25 @@ internal static class SelfTestHarness
         catch (Exception e)
         {
             Warn("灶台开火点检", e);
-            if (_followStoveId != stoveId) Abort(stove, ids, origOwner);
+            if (_followStoveId != stoveId) Abort(stove, benchIds, origOwner);
         }
+    }
+
+    private static void LogSplit(List<long> ids, List<long> benchIds, string[] names)
+    {
+        var parts = new StringBuilder();
+        int n = 0;
+        for (int i = 0; i < benchIds.Count; i++)
+        {
+            if (ids[i] == benchIds[i]) continue;
+            if (n++ > 0) parts.Append('；');
+            var src = BaseSingleton<BattleLogicWorld>.Instance._ItemManager.GetItemData(ids[i]);
+            parts.Append(names[i]).Append(" 记账 0x").Append(ids[i].ToString("X"))
+                .Append("（搬后剩 ").Append(src?.UseTimes ?? 0).Append(" 次）→ 台面 0x").Append(benchIds[i].ToString("X"));
+        }
+        if (n == 0) return;
+        CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 官方预拆分 " + n + " 件：" + parts
+            + "（记账的那件留在原处，上台面的是拆出来的新实例）");
     }
 
     private static void Abort(Furniture stove, List<long> ids, Dictionary<long, long> origOwner)
@@ -239,13 +264,13 @@ internal static class SelfTestHarness
             }
             float elapsed = Time.unscaledTime - _followStartAt;
             bool pending = comp.HasPendingProduct;
-            if (!pending && elapsed < 60f)
+            if (!pending && elapsed < 300f)
             {
                 _followStoveId = stoveId;
                 return;
             }
             bool can = StoveOps.CanCollect(stove);
-            CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 " + (pending ? "出锅" : "超过 60 秒仍未出锅")
+            CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 " + (pending ? "出锅" : "超过 300 秒仍未出锅")
                 + "（用时 " + elapsed.ToString("F1") + " 秒，State=" + comp.State + "）：CanCollect=" + can);
             if (!can) return;
             StoveOps.Collect(stove);
