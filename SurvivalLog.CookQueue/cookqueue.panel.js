@@ -88,7 +88,7 @@
         syncStoveName();
         if (CK.pendAt && now - CK.pendAt > 3000) CK.release();
         if (confirm && now - confirmAt > 3000) armConfirm(0);
-        if (now - CK.doneAt < 2000) checkModal();
+        if (CK.on && now - CK.doneAt < 2000) checkModal();
     }
 
     function syncStoveName() {

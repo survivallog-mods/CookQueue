@@ -3,10 +3,11 @@
     if (window.__CK__) return;
 
     var WIDEN = '.cooking-system:not(.hotpot-view) .right-panel{width:390px}';
+    var doneOf = {};
 
     var CK = {
         parts: [], data: null, allow: {}, cmds: [], doc: null, win: null, obs: null,
-        on: false, broken: null, stove: 0, done: -1, doneAt: 0, cooking: false,
+        on: false, broken: null, stove: 0, done: -1, doneAt: 0, cooking: false, firstSnapshot: false, lastDoc: null,
         pend: {}, undrained: false, pendAt: 0, hookedDoc: null, drawHook: null, modalHook: null,
 
         ui: function () { return page() ? 2 : 1; },
@@ -55,14 +56,12 @@
 
     function bind(p, fresh) {
         if (CK.doc) unbind();
-        var queueWasCooking = CK.cooking;
         CK.doc = p.doc;
         CK.win = p.win;
-        CK.stove = 0;
         CK.done = -1;
         CK.doneAt = 0;
         CK.cooking = false;
-        if (queueWasCooking) closeStaleModal();
+        CK.firstSnapshot = true;
         CK.obs = new p.win.MutationObserver(safe(refreshRows));
         CK.obs.observe(p.doc.getElementById('recipeList'), { childList: true });
         if (!fresh) CK.cmds.push({ op: 'refresh' });
@@ -72,16 +71,28 @@
         withdraw();
         if (CK.obs) CK.obs.disconnect();
         CK.obs = null;
+        CK.lastDoc = CK.doc;
         CK.doc = CK.win = null;
     }
 
     function apply(d) {
         if (!ensure(true) || CK.broken === CK.doc) return;
         if (!CK.undrained) release();
-        trackStove();
-        if (CK.done >= 0 && d.done > CK.done) CK.doneAt = Date.now();
+        var stove = stoveOf();
+        var cooking = (d.stove && d.stove.phase === 'done') || isCooking(d.tasks);
+        if (stove !== CK.stove) CK.done = -1;
+        var queueResult = CK.done >= 0 && d.done > CK.done;
+        if (CK.firstSnapshot) {
+            CK.firstSnapshot = false;
+            if (stove !== CK.stove && CK.doc === CK.lastDoc) queueResult = false;
+            else if (stove !== 0 && doneOf[stove] !== undefined && d.done > doneOf[stove]) queueResult = true;
+            else if (cooking) queueResult = true;
+        }
+        if (queueResult) CK.doneAt = Date.now();
+        if (stove !== 0) doneOf[stove] = d.done || 0;
+        CK.stove = stove;
         CK.done = d.done || 0;
-        CK.cooking = (d.stove && d.stove.phase === 'done') || isCooking(d.tasks);
+        CK.cooking = cooking;
         CK.data = d;
         CK.allow = {};
         var ids = d.allowed || [];
@@ -93,16 +104,12 @@
         return (tasks || []).some(function (t) { return t.status === 'cooking'; });
     }
 
-    function trackStove() {
-        var stove = 0;
+    function stoveOf() {
         try {
-            stove = CK.win.pot.getOwnerId() || 0;
-        } catch (e) { }
-        if (stove === CK.stove) return;
-        CK.stove = stove;
-        CK.done = -1;
-        CK.doneAt = 0;
-        CK.cooking = false;
+            return CK.win.pot.getOwnerId() || 0;
+        } catch (e) {
+            return 0;
+        }
     }
 
     function show() {
@@ -176,11 +183,6 @@
         fn.orig = orig;
         win[name] = fn;
         return fn;
-    }
-
-    function closeStaleModal() {
-        var overlay = CK.doc.getElementById('modalOverlay');
-        if (overlay && overlay.style.display === 'flex' && typeof CK.win.closeModal === 'function') CK.win.closeModal();
     }
 
     function refreshRows() {

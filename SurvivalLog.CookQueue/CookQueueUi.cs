@@ -194,10 +194,13 @@ internal static class CookQueueUi
                 sb.Append(tasks[i].TaskId).Append(':').Append((int)tasks[i].Status).Append(':').Append(tasks[i].Left).Append(';');
         var sig = sb.ToString();
         if (!force && sig == _lastSig) return;
-        _lastSig = sig;
         var snap = QueueState.SnapshotJson(stoveId, view, IngredientPicker.ItemName);
         _ackCb ??= Cb(OnAck);
-        try { web.ExecuteJavaScript("window.__CK__&&__CK__.setData(" + QuoteJs(snap) + ")", _ackCb); }
+        try
+        {
+            web.ExecuteJavaScript("window.__CK__&&__CK__.setData(" + QuoteJs(snap) + ")", _ackCb);
+            _lastSig = sig;
+        }
         catch (Exception e) { Warn("推送", e); }
     }
 
