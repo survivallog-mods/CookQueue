@@ -26,14 +26,16 @@
 
 | 文件 | 职责 |
 |---|---|
-| CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 每帧先调 `StoveRunner.FastPoll()`，再调临时的 `SelfTestHarness.Tick()` |
+| CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 每帧依次调 `StoveRunner.FastPoll()`、`CookQueueUi.FastPoll()`，再调临时的 `SelfTestHarness.Tick()` |
 | QueueState.cs | 数据模型与快照：任务、灶台队列、灶台即时状态、记账并集、`SnapshotJson`（§4）；整队暂停「手动停止」的常量 `PauseManual` 也只在这里定义一次；纯托管对象，不碰游戏对象 |
 | IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类，`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
 | IngredientPool.cs | 取料池（§5.1、§5.2）：容器枚举与排除名单（5 秒缓存）、物品准入过滤、产出托管候选表；游戏单例从这里取 |
 | StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 领取 / 退回；只调官方接口并核验结果，不做队列逻辑、不打日志 |
 | StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾、手动停止、暂停与挂起、界面开关沿；在制表、待领表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
 | QueueCommands.cs | 命令层（§7.2）：`Enqueue` / `Cancel` / `Resume` 的实现，占用次数（`Claimed`）、菜名、「缺：X」的拼接；不直接碰运行器的两张表，只经 `StoveRunner` 开的几个 internal 方法 |
-| SelfTestHarness.cs | 临时点检入口，Task 8 整个文件删掉（§8） |
+| CookQueueUi.cs | 界面通道（§8）：发现 WebView、注入脚本、探活、取命令、推快照、给当前灶台填 `Allowed`；不含队列逻辑 |
+| cookqueue.page.js | 注入脚本（§8）：在 Root 文档里执行，跨 `iframe#Cooking` 挂 DOM；内嵌资源名 `SurvivalLog.CookQueue.cookqueue.page.js` |
+| SelfTestHarness.cs | 临时点检入口，Task 8 整个文件删掉（§9） |
 
 ## 4. 数据模型（QueueState.cs）
 
@@ -339,7 +341,67 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 `StoveView` 填 `StoveView`：`Phase` = 在制表里有这个灶台且 `State` 不是 `Idle` → `cooking`；待领表里有 → `done`；否则 `idle`。`Cooking` = 在制任务的菜名，`Progress` = `(int)(GetCookingProgress() * 100)`。`Heat`：`CookType == 1` 是 `fuel`，`HeatPct` = `FuelPercent`；否则 `power`、100。`Supported` = `CookMode == 0`。
 
-## 8. 临时点检入口（开发期，Task 8 删）
+## 8. 界面（CookQueueUi.cs、cookqueue.page.js）
+
+`CookQueueUi` 只做通道：发现 WebView、注入脚本、探活、取命令、推快照，不含队列逻辑。`cookqueue.page.js` 编进 dll 当内嵌资源，由通道注入 Root 主文档执行，只做 DOM，不碰游戏对象。界面和文案照原型，视觉 token 取自官方烹饪页。日志前缀 `[CookQueue.Ui]`，只在两处打：脚本首次注入成功、命令处理异常（内嵌资源读不到时另打一条告警）。
+
+### 8.1 注入位置
+
+- 烹饪页是 Root 文档里 `#iframe-container` 下的 `iframe#Cooking`（Root 给 iframe 的 id 取页面名，制作队列的 `ToolTable` 同一个约定）。页面和 Root 同源，脚本直接访问它的 `contentDocument` / `contentWindow`。「界面可见」= 这个 iframe 存在、没被 Root 用 `display:none` 收起、页面脚本已经跑完（窗口上有全局 `State`）。
+- 只往页面里加自己的元素和一条样式，官方的「填装」「就绪」「开始烹饪」「停止」原样不动：
+  - 样式 `#cq-style`：第一条是 `.cooking-system:not(.hotpot-view) .right-panel { width: 390px; }`（官方 290；火锅视图官方 340，本 mod 不碰），其余是注入元素的样式。390 是声明宽度，和官方的 290 同口径（内容盒，不含内边距和边框）。加上或撤掉样式之后都往页面窗口派发一次 `resize`，让官方的整页适配（`createViewportFit`，监听窗口 `resize`）按新宽度重新量、决定要不要把整页缩小。
+  - 胶囊 `#cq-capsule`：一个按钮，挂在 `#recipePanelTitle` 末尾，点它开关队列面板。里面的徽章数是任务数，不是份数。
+  - 面板 `#cq-panel`：挂在 `#cookingSystem` 里，绝对定位在左侧垂直居中，宽 274，盖住左栏背包区，不挡中间的操作台和右栏菜谱书。默认收起，开合状态在会话内记住，页面重建后照旧。
+  - 「排队」按钮 `.cq-enq`：加在菜谱行的行尾，排在官方的「填装 / 就绪」标签之后；白色描边，和金色的「填装」区分开。
+- `supported` 为 false（火锅、口粮压制机这类非普通模式的灶台）时把样式、胶囊、面板和全部「排队」按钮撤掉，再派发一次 `resize`，页面上不留任何注入痕迹。快照到来之前也不注入任何东西。
+- 页面上的只读取数口（不写官方状态，除 `closeModal` 外不调官方函数）：
+
+| 页面上的东西 | 用途 |
+|---|---|
+| `State.lastRecipes` | 当前行是哪个菜谱：`recipeId`、`name`、`craftLocked`、`variantCount`、`variantsJson` |
+| `State.workbenchName` | 灶台状态条里的灶台名（「柴火灶 · 燃料」） |
+| `#recipeList`、`.book-item`、`.book-nm`、`.recipe-variants`、`.variant-row`、`.variant-cost` | 挂「排队」的落点和核对用的文字 |
+| `#recipePanelTitle`、`#cookingSystem` | 胶囊、面板的落点 |
+| `#modalOverlay`、`closeModal()` | 官方成品窗 |
+| 窗口 `resize` 事件 | 让官方整页适配重新量 |
+
+### 8.2 页面协议（js ↔ C#）
+
+| 方向 | C# 执行的脚本 | 回调拿到 |
+|---|---|---|
+| 注入 | `(window.__CK__\|\|(<脚本全文去掉尾分号>),window.__CK__?'CK_OK':'CK_BAD')` | `CK_OK` = 脚本在；脚本已经在时括号里不执行 |
+| 探活 | `window.__CK__?__CK__.ui():0` | `2` = 烹饪界面可见，`1` = 脚本在但界面没开，其它 = 脚本丢了 |
+| 取命令 | `window.__CK__&&__CK__.drain()` | JSON 数组 `[{"op":"enqueue","recipeId":7101}]`、`[{"op":"cancel","id":3}]`、`[{"op":"resume"}]`；没有命令是空串 |
+| 推数据 | `window.__CK__&&__CK__.setData(<快照 JSON>)` | 不看返回值 |
+
+- 命令发给当前打开的灶台（`State_Web_Cooking.CurrentFurnitureId`，取不到时退回上一个可见的灶台）。`enqueue` / `cancel` 调 `StoveRunner.Enqueue` / `Cancel`，返回的 `msg` 不论成败都飘；`resume` 调 `StoveRunner.Resume`，成功时飘「队列继续。」。一批命令处理完立刻回推一次快照。
+- 回调里不碰游戏数据：`drain` 的回调只把返回的原文塞进 `ConcurrentQueue<string>`，`CookQueueUi.FastPoll` 每帧先看这个队列，有就在主线程（`QueueTicker.Update` 里）解析、执行、回推，比回调晚不超过一帧。这是套件规则 9（回调内禁止改游戏数据）和 spec §6「回调里不改数据」的要求；制作队列模板是在回调里直接执行，这里没有照搬这一点。
+- 解析不用序列化库：按 `"op"` 切段，逐段取 `op` 和整数。个别 Vuplex 版本会给字符串返回值再套一层 JSON 编码，解析前先把 `\"` 还原成 `"`，两种格式都读得了。一段抛异常只跳过这一段，打一条告警。
+
+### 8.3 通道纪律（照制作队列 `QueueUi.cs`）
+
+- WebView = `ReduxUISystem.Instance.GetWebUILayer().canvasWebViewPrefab.WebView`。`ExecuteJavaScript` 一律用带回调的重载（单参重载在本机 Vuplex 组合下会静默丢弃）。
+- 脚本活着（探针回 `2` 或 `1`）时每轮只发探针；探针回别的才重发全文，全文最多每秒重发一次。拼接必须去掉脚本尾部的分号：拼进括号里带分号是语法错误，脚本不会执行。脚本重新注入成功时清空签名，强制补推。
+- 0.5 秒一轮：`QueueTicker.Update` 每帧调 `CookQueueUi.FastPoll()`（自己节流，排在 `StoveRunner.FastPoll()` 之后，读到的是本轮最新的队列状态），帧首先执行队列里的命令，每轮再依次取命令、探活、界面可见才推快照。轮询抛异常不打日志，歇 2 秒再试并重新注入。
+- 快照签名 = 灶台 id、`supported`、燃料百分比、`phase`、进度整数、`pause`、`done`、每个任务的 `id:status:left`；变了才推，界面不可见不推。探针从不可见变回可见时清空签名，补推一次关闭期间漏掉的更新。
+- 界面每换到一个灶台，给这个灶台的 `StoveQueue.Allowed` 填 `IngredientPicker.AllowedRecipes(灶台配置)`（灶台经 `StoveRunner.StoveUsable` 找，找不到下一轮再试）。这个灶台在 `Stoves` 里还没有条目时也重填：读档、切档会清空 `Stoves`，家具实例 id 可能不变。
+- `StoveRunner.StoveView` 返回 false 或抛异常（灶台找不到）时不崩、不停推：`stove` 按能取到的填（取不到全是空），`supported` 沿用这个灶台上一次读到的值（从没读到过算 false），面板的灶台状态条显示「灶台不可用」。这样灶台暂时找不到时队列还看得见、任务还能取消；它本来就不是普通模式的灶台时照旧撤掉注入。
+- 推送不校验送达，和制作队列一样。
+
+### 8.4 渲染纪律（cookqueue.page.js）
+
+- 脚本常驻 Root，每 250 毫秒一拍：看烹饪页在不在、换没换文档，并处理三件定时的事（成品窗窗口、取消确认超时、按钮等待超时）。快照到达时页面在就立刻挂，不等下一拍。
+- 页面重建（关了再开、Root 重载 iframe）后新文档里什么都没有：挂上去时用上一份快照直接重画，不等下一次推送。换文档必然重置渲染签名。换的要是另一个灶台，签名里有灶台 id，通道马上会推新的。
+- 「排队」按钮的重挂用 `MutationObserver` 监听 `#recipeList` 的直接子节点变化（官方每次重绘都是清空再重建）。回调在官方重绘之后、下一次绘制之前跑，按钮不闪也不重复。不开 `subtree`。
+- 某一行是哪个菜谱：`#recipeList` 里第 i 个 `.book-item` 对应页面的 `State.lastRecipes[i]`，并按菜名和是否锁定核对。核对不上（别的 mod 把行重新排过序——CabinetEverywhere 的 `CookingFx` 排序标签只挪 DOM、不改 `State.lastRecipes`）时按菜名找：同菜名、锁定状态相同且只有这一条才算对上，对不上或有歧义就不放按钮。合并条目展开后的第 k 个 `.variant-row` 对应 `JSON.parse(r.variantsJson)[k]`，再核对这一行的食材文字和这条配方的 `CostText` 一致才放按钮。
+- 放「排队」的条件：普通行 = 已解锁、不是合并条目（`variantCount > 1` 才是）、`recipeId` 在快照的 `allowed` 里；变体行 = 没有 `LockText`、`RecipeId` 在 `allowed` 里。不看够不够料：不够料的也放，点了由 C# 飘「食材不足」。折叠的合并条目本身不放。按钮的点击一律 `stopPropagation`，不触发官方行自己的「填装」。
+- 面板渲染分两路。结构签名 = 任务数组、供热类型和百分比、`phase`、在做的菜、`pause`、`resume`、`reserved`、正在确认取消的任务 id。没变只更新进度文本和进度条（「正在做：X N%」「烹饪中 N%」），不动列表；变了才整块重画。列表顺序照原型：烹饪中在前，挂起次之，排队中在后。
+- 点了之后到快照回来之前，被点的那个控件禁用（同一个菜谱的「排队」、那一行的取消键、「继续」各记一笔），防止连点重复入队。要等通道 `drain` 过一次之后的下一份快照才解除（防止比命令先到的快照把它提前放开）；3 秒等不到也解除，不会卡在禁用态。
+- 取消：排队中和挂起的点一次就发；烹饪中的第一次点只把这一行变成确认态（「再点一次确认停火（已烧的燃料不退）」），3 秒内再点才发，超时恢复。确认态在只更新进度的那一路上保留；命令发出后确认条立刻收起，取消被拒时不会留着。
+- 成品窗：快照的 `done` 比上一次大时起 2 秒窗口，窗口内每 250 毫秒看一次 `#modalOverlay`，显示着就调页面的 `closeModal()`；`done` 变化的那份快照到达时也立刻看一次。窗口外不管。
+- 灶台名：页面给 `State.workbenchName` 可能晚于第一份快照，脚本每拍核对这个名字，变了重画状态条。
+
+## 9. 临时点检入口（开发期，Task 8 删）
 
 - 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检，这个值同时是点检用的菜谱 id（见下面 Task 3、Task 4、Task 5 的步骤）。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
 - `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；触发部分每个进程只做一次，开火成功后的出锅跟进不受这个闸门限制（Task 4 的步骤）。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。

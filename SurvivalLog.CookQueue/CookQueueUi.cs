@@ -1,0 +1,298 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using GameCore.HotUpdate;
+using GameCore.HotUpdate.ReduxUI;
+
+namespace SurvivalLog.CookQueue;
+
+internal static class CookQueueUi
+{
+    private const string Tag = "[CookQueue.Ui] ";
+    private static readonly Il2CppSystem.Type CookingUiType =
+        Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Cooking));
+
+    private static string _bootstrap;
+    private static bool _bootstrapTried;
+    private static bool _live;
+    private static bool _injected;
+    private static bool _uiVisible;
+    private static float _nextPoll;
+    private static float _nextBoot;
+    private static long _stoveId;
+    private static bool _supported;
+    private static string _lastSig = "";
+    private static readonly ConcurrentQueue<string> _inbox = new();
+    private static Il2CppSystem.Action<string> _ackCb;
+    private static Il2CppSystem.Action<string> _drainCb;
+    private static Il2CppSystem.Action<string> _probeCb;
+
+    internal static void FastPoll()
+    {
+        if (!_inbox.IsEmpty) RunCommands();
+        if (UnityEngine.Time.unscaledTime < _nextPoll) return;
+        _nextPoll = UnityEngine.Time.unscaledTime + 0.5f;
+        try
+        {
+            Poll();
+        }
+        catch
+        {
+            _live = false;
+            _nextPoll = UnityEngine.Time.unscaledTime + 2f;
+        }
+    }
+
+    private static void Poll()
+    {
+        var web = GetWebView();
+        if (web == null) return;
+        if (!_bootstrapTried)
+        {
+            _bootstrapTried = true;
+            _bootstrap = ReadBootstrap();
+        }
+        if (_bootstrap == null) return;
+
+        _drainCb ??= Cb(OnDrain);
+        try { web.ExecuteJavaScript("window.__CK__&&__CK__.drain()", _drainCb); } catch { }
+        if (_live)
+        {
+            _probeCb ??= Cb(OnProbe);
+            try { web.ExecuteJavaScript("window.__CK__?__CK__.ui():0", _probeCb); } catch { _live = false; }
+        }
+        else if (UnityEngine.Time.unscaledTime >= _nextBoot)
+        {
+            _nextBoot = UnityEngine.Time.unscaledTime + 1f;
+            _ackCb ??= Cb(OnAck);
+            var boot = _bootstrap.TrimEnd(';', ' ', '\r', '\n', '\t');
+            try { web.ExecuteJavaScript("(window.__CK__||(" + boot + "),window.__CK__?'CK_OK':'CK_BAD')", _ackCb); } catch { }
+        }
+        if (_uiVisible) Push(web, false);
+    }
+
+    private static Il2CppSystem.Action<string> Cb(Action<string> fn) =>
+        Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(fn);
+
+    private static void OnProbe(string r)
+    {
+        if (r != "2" && r != "1")
+        {
+            _live = false;
+            return;
+        }
+        bool visible = r == "2";
+        if (visible == _uiVisible) return;
+        _uiVisible = visible;
+        if (visible) _lastSig = "";
+    }
+
+    private static void OnAck(string r)
+    {
+        if (r != "CK_OK" || _live) return;
+        _live = true;
+        _lastSig = "";
+        if (_injected) return;
+        _injected = true;
+        CookQueuePlugin.Log.LogInfo(Tag + "页面脚本已注入");
+    }
+
+    private static void OnDrain(string result)
+    {
+        if (!string.IsNullOrEmpty(result) && result != "[]" && result != "\"\"") _inbox.Enqueue(result);
+    }
+
+    private static void RunCommands()
+    {
+        bool handled = false;
+        while (_inbox.TryDequeue(out var result))
+        {
+            long stoveId = CurrentStoveId();
+            if (stoveId == 0) stoveId = _stoveId;
+            result = result.Replace("\\\"", "\"");
+            for (int i = 0; i < result.Length; )
+            {
+                int at = result.IndexOf("\"op\"", i, StringComparison.Ordinal);
+                if (at < 0) break;
+                int end = result.IndexOf('}', at);
+                if (end < 0) end = result.Length;
+                var cmd = result.Substring(at, end - at);
+                try
+                {
+                    Handle(cmd, stoveId);
+                }
+                catch (Exception e)
+                {
+                    CookQueuePlugin.Log.LogWarning(Tag + "命令处理异常: " + e.Message + " cmd=" + cmd);
+                }
+                handled = true;
+                i = end;
+            }
+        }
+        if (handled) Push(true);
+    }
+
+    private static void Handle(string cmd, long stoveId)
+    {
+        string op = ExtractStr(cmd, "op");
+        if (op == "enqueue")
+        {
+            StoveRunner.Enqueue(stoveId, ExtractInt(cmd, "recipeId"), out var msg);
+            Pop(msg);
+        }
+        else if (op == "cancel")
+        {
+            StoveRunner.Cancel(stoveId, ExtractInt(cmd, "id"), out var msg);
+            Pop(msg);
+        }
+        else if (op == "resume" && StoveRunner.Resume(stoveId)) Pop("队列继续。");
+    }
+
+    private static void Push(Vuplex.WebView.IWebView web, bool force)
+    {
+        long stoveId = CurrentStoveId();
+        if (stoveId == 0) return;
+        if (stoveId != _stoveId)
+        {
+            _stoveId = stoveId;
+            _supported = false;
+        }
+        if (QueueState.Find(stoveId) == null) FillAllowed(stoveId);
+        var view = default(StoveView);
+        try
+        {
+            if (StoveRunner.StoveView(stoveId, out view)) _supported = view.Supported;
+            else view.Supported = _supported;
+        }
+        catch
+        {
+            view = default;
+            view.Supported = _supported;
+        }
+        var sb = new StringBuilder(96);
+        sb.Append(stoveId).Append('|').Append(view.Supported ? 1 : 0).Append('|').Append(view.HeatPct).Append('|')
+          .Append(view.Phase).Append('|').Append(view.Progress).Append('|');
+        var stove = QueueState.Find(stoveId);
+        sb.Append(stove?.PauseReason).Append('|').Append(stove?.Done ?? 0).Append('|');
+        var tasks = stove?.Tasks;
+        if (tasks != null)
+            for (int i = 0; i < tasks.Count; i++)
+                sb.Append(tasks[i].TaskId).Append(':').Append((int)tasks[i].Status).Append(':').Append(tasks[i].Left).Append(';');
+        var sig = sb.ToString();
+        if (!force && sig == _lastSig) return;
+        _lastSig = sig;
+        var snap = QueueState.SnapshotJson(stoveId, view, IngredientPicker.ItemName);
+        _ackCb ??= Cb(OnAck);
+        try { web.ExecuteJavaScript("window.__CK__&&__CK__.setData(" + QuoteJs(snap) + ")", _ackCb); } catch { }
+    }
+
+    private static void Push(bool force)
+    {
+        try
+        {
+            var web = GetWebView();
+            if (web != null) Push(web, force);
+        }
+        catch { }
+    }
+
+    private static void FillAllowed(long stoveId)
+    {
+        try
+        {
+            if (!StoveRunner.StoveUsable(stoveId, out _, out _, out var cfg)) return;
+            QueueState.Stove(stoveId).Allowed = IngredientPicker.AllowedRecipes(cfg);
+        }
+        catch { }
+    }
+
+    private static long CurrentStoveId()
+    {
+        try
+        {
+            if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return 0;
+            return BaseSingleton<ReduxUISystem>.Instance.GetStateByUI(CookingUiType)?.TryCast<State_Web_Cooking>()?.CurrentFurnitureId ?? 0;
+        }
+        catch { return 0; }
+    }
+
+    private static void Pop(string text)
+    {
+        try { Ac_PopText_AddPopText.SendAction(text); } catch { }
+    }
+
+    private static string ExtractStr(string json, string field)
+    {
+        var tag = "\"" + field + "\"";
+        int p = json.IndexOf(tag, StringComparison.Ordinal);
+        if (p < 0) return "";
+        int c = json.IndexOf(':', p + tag.Length);
+        if (c < 0) return "";
+        int q1 = json.IndexOf('"', c + 1);
+        if (q1 < 0) return "";
+        int q2 = json.IndexOf('"', q1 + 1);
+        if (q2 < 0) return "";
+        return json.Substring(q1 + 1, q2 - q1 - 1);
+    }
+
+    private static int ExtractInt(string json, string field)
+    {
+        var tag = "\"" + field + "\"";
+        int p = json.IndexOf(tag, StringComparison.Ordinal);
+        if (p < 0) return 0;
+        int c = json.IndexOf(':', p + tag.Length);
+        if (c < 0) return 0;
+        int s = c + 1;
+        while (s < json.Length && (char.IsWhiteSpace(json[s]) || json[s] == '"')) s++;
+        int v = 0;
+        while (s < json.Length && char.IsDigit(json[s])) v = v * 10 + (json[s++] - '0');
+        return v;
+    }
+
+    private static Vuplex.WebView.IWebView GetWebView()
+    {
+        try
+        {
+            if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return null;
+            var layer = BaseSingleton<ReduxUISystem>.Instance.GetWebUILayer();
+            return layer?.canvasWebViewPrefab?.WebView;
+        }
+        catch { return null; }
+    }
+
+    private static string QuoteJs(string s)
+    {
+        var sb = new StringBuilder(s.Length + 8);
+        sb.Append('"');
+        foreach (var ch in s)
+        {
+            switch (ch)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                default: sb.Append(ch); break;
+            }
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    private static string ReadBootstrap()
+    {
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using var sr = new StreamReader(asm.GetManifestResourceStream(asm.GetName().Name + ".cookqueue.page.js"));
+            return sr.ReadToEnd();
+        }
+        catch (Exception e)
+        {
+            CookQueuePlugin.Log.LogWarning(Tag + "内嵌资源读取失败: " + e.Message);
+            return null;
+        }
+    }
+}

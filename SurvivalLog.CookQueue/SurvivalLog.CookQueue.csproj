@@ -55,5 +55,6 @@
 
   <ItemGroup>
     <EmbeddedResource Include="modcenter.json" />
+    <EmbeddedResource Include="cookqueue.page.js" />
   </ItemGroup>
 </Project>
