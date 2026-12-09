@@ -15,7 +15,7 @@
 - 引用路径：`E:\SteamLibrary\steamapps\common\Survival Log\BepInEx\{core,interop}\`（csproj HintPath 照抄 `CraftQueue/SurvivalLog.CraftQueue/SurvivalLog.CraftQueue.csproj`）。本 mod 不需要 `0Harmony`。
 - csproj：`net6.0`、`AssemblyName` 和 `RootNamespace` 都是 `SurvivalLog.CookQueue`、`Nullable=disable`、`DebugType=embedded`。`<Version>` 由作者定，计划里只占位。
 - 插件标识：Guid `com.local.survivallog.cookqueue`，Name `CookQueue`，ModCenter 显示名「烹饪队列」。清单用 mcSpec 3（套件现行约定：不写 `id` / `en` / `suite`，GUID 取插件元数据）。
-- 正式配置只有一键 `[General] Enabled`（默认 true；false = 不注册帧循环、零行为，只打一条 `Enabled=false` 的日志，和制作队列一致）。开发期 Task 2–7 临时加一个点检入口 `[Dev] SelfTestRecipe`（int，默认 0 = 关；非 0 时同时充当点检用的菜谱 id），Task 8 删掉。
+- 正式配置只有一键 `[General] Enabled`（默认 true；false = 不注册帧循环、零行为，只打一条 `Enabled=false` 的日志，和制作队列一致）。开发期 Task 2–7 临时加一个点检入口 `[Dev] SelfTestRecipe`（int，默认 0 = 关；非 0 时同时充当点检用的菜谱 id），Task 8b 删掉。
 - 红线（spec §2 反目标、§6）：不改存档、不改游戏文件、不动官方前台烹饪；不在官方回调和 Reducer 里改数据；队列和账本只在内存。
 - 行数上限：每个 C# 模块 ≤500 行，工具模块 ≤300 行。单文件单职责。
 - 取证基线 gamekb `2026-12-05_27111138`。计划里点名的私有成员都靠 interop 直调（套件已有先例），收尾任务统一登记 `moddeps.json`。
@@ -219,16 +219,26 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 - [ ] **Step 3: 生命周期专项**——切档、读档后队列清空、食材都在原位；卸载 dll 后官方烹饪一切照常；Enabled=false 零行为
 - [ ] **Step 4: Commit**（有修改才提交）`fix：全链路回归修正`
 
-### Task 8: 收尾整理
+### Task 8a: 收尾整理（不依赖实机点检的部分，Task 7 之前就做）
 
 **Files:**
-- Modify: `SurvivalLog.CookQueue/CookQueuePlugin.cs`（删 `[Dev] SelfTestRecipe`）
-- Modify: `SurvivalLog.CookQueue/DESIGN.md`、`CHANGELOG.md`
 - Create: `README.md`、`ReleaseREADME.md`、`LICENSE`、`release.ps1`（照 `CraftQueue/` 同名文件）
-- Modify: `E:\Game\Mod\survivallog-mods\suite\tools\gamekb\moddeps.json`（登记依赖成员）
+- Modify: `SurvivalLog.CookQueue/CHANGELOG.md`（首版本条目，写功能、不写版本号）
+- Modify: `SurvivalLog.CookQueue/modcenter.json`（`usage` 文案核对）
+- Modify: `E:\Game\Mod\survivallog-mods\suite\tools\gamekb\moddeps.json`（登记依赖成员；套件仓里只改这个文件，不提交）
 
-- [ ] **Step 1: 删临时入口**——去掉 `SelfTestRecipe` 和所有点检用的临时代码；构建退出码 0；游戏里跑一遍 Task 6 Step 4 的 ①③④ 确认没删坏
-- [ ] **Step 2: 文档回填**——`DESIGN.md` 写全机制和实证结论；`CHANGELOG.md` 首版本条目（写功能，不写版本号）；`modcenter.json` 的 `usage` 按实际行为核对一遍
-- [ ] **Step 3: 发版骨架**——四个文件照制作队列的同名文件，路径和名字换成 CookQueue，版本号留占位
-- [ ] **Step 4: 登记依赖**——`moddeps.json` 里登记：`ItemManager.OnCookingQuickMoveSilent`、`Furniture.ValidateClientRecipeIds`、`CookingTierResolver.ResolveIngredientTier`、`AgentTools.GetAgentComponent<CookingComponent>`、`EventDispatcherTools.NotifyInstance<CookingStartData>` 和不带数据的重载、`EnumNotify_Cooking.CookingStart` / `CookingStop`、`CookingComponent` 的 `State` / `IsCooking` / `HasPendingProduct` / `MatchedRecipeId` / `GetFuelSlots` / `GetCookFurnitureConfig`、`Furniture.DoCookingProductPickup`、`ItemManager` 的 `TryReturnCookingIngredientToBag` / `CanMoveAllInto` / `GetItemData` / `GetItemDataList`、`BattleLogicWorld` 的 `OnResume` / `IsPause` / `_PowerManager`、`State_Web_Cooking.CurrentFurnitureId`、`ReduxUISystem.IsUIActive` / `GetStateByUI`、页面侧的 `State.lastRecipes` 各字段和 `closeModal`。跑一遍 `modcompat_check.js`，Expected: 全绿
-- [ ] **Step 5: Commit** `docs：DESIGN/CHANGELOG/发版骨架与依赖登记`
+- [ ] **Step 1: 发版骨架**——四个文件照制作队列的同名文件，路径和名字换成 CookQueue，版本号留占位。`release.ps1` 只写 ASCII（套件规则 7：无 BOM 的 ps1 含中文会乱码），本 mod 没有 Dev 键，模板里归一 Dev 键的那两行不带过来。`ReleaseREADME.md` 的功能和注意事项以 spec 和 `DESIGN.md` 为准
+- [ ] **Step 2: CHANGELOG 与清单文案**——`CHANGELOG.md` 首版本条目（写功能，不写版本号）；`modcenter.json` 的 `usage` 按实际行为核对一遍：「缺食材」是单个任务挂起、不挡其它任务，整队暂停的只有燃料不足、停电、台面有物品、背包已满、灶台不可用和手动停止
+- [ ] **Step 3: 登记依赖**——从源码里把用到的游戏成员全部列出来登记到 `moddeps.json`：`harmony` 段每条 `{type, method, params?}`（方法；属性写成 `get_X` 加 `params: 0`），`configFields` 段 `{accessor, rowType, fields[]}`，页面侧的依赖（`iframe#Cooking`、`State.lastRecipes` 各字段、`State.workbenchName`、`renderRecipeListFromData`、`showCookingModal`、`closeModal`、`#recipePanelTitle`、`#cookingSystem`、`#modalOverlay`、`.book-item` / `.book-nm` / `.recipe-variants` / `.variant-row` / `.variant-cost`、官方整页适配监听 `resize`）和登记不了的字段写进 `apis` 文字。`pot.getOwnerId()` 已经不用，不登记。只在文件末尾追加一个顶层键，不动现有内容（文件里有别人未提交的改动）。跑一遍 `node suite/tools/gamekb/modcompat_check.js <gamekb 版本目录>`，Expected: 全绿
+- [ ] **Step 4: Commit**（CookQueue 仓）`docs：发版骨架与依赖登记`
+
+### Task 8b: 收尾整理（Task 7 之后）
+
+**Files:**
+- Modify: `SurvivalLog.CookQueue/CookQueuePlugin.cs`（删 `[Dev] SelfTestRecipe` 和 `SelfTestHarness.Tick()` 调用）
+- Delete: `SurvivalLog.CookQueue/SelfTestHarness.cs`
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`
+
+- [ ] **Step 1: 删临时入口**——去掉 `SelfTestRecipe` 和所有点检用的临时代码；`DarkDishId` 在 `StoveOps.cs` 和 `IngredientPicker.cs` 各写一份的常量收成一处；构建退出码 0；游戏里跑一遍 Task 6 Step 4 的 ①③④ 确认没删坏
+- [ ] **Step 2: 文档回填**——`DESIGN.md` 写全机制和实机点检结论，删掉对临时点检入口的描述；改掉台账里记下的几处小错（灶台家具的包漏了 5017、`BigStack` 行漏的一种组合）
+- [ ] **Step 3: Commit** `docs：DESIGN 回填与临时入口清理`
