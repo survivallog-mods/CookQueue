@@ -49,17 +49,19 @@ internal static class QueueCommands
         {
             var f = StoveOps.FindStove(furnitureId);
             var comp = f == null ? null : StoveOps.Comp(f);
-            bool fresh = t.Status == TaskStatus.Cooking && comp != null && comp.HasPendingProduct;
+            bool gone = comp == null || StoveOps.CookCfg(comp) == null;
+            bool pending = StoveRunner.IsPending(furnitureId, t);
+            bool fresh = t.Status == TaskStatus.Cooking && !gone && comp.HasPendingProduct;
             var ids = StoveRunner.ActiveBench(furnitureId, t);
-            if (fresh || StoveRunner.IsPending(furnitureId, t))
+            if (fresh || (pending && !gone))
             {
                 msg = "这一份刚出锅，领取后才能取消";
                 return false;
             }
-            if (ids != null && comp == null)
+            if (gone && (ids != null || pending))
             {
                 msg = "已取消（灶台已不在）";
-                note = "灶台已不在，丢掉在制记录";
+                note = pending ? "灶台已不在，丢掉待领记录" : "灶台已不在，丢掉在制记录";
             }
             else if (ids != null)
             {
@@ -77,7 +79,7 @@ internal static class QueueCommands
             return false;
         }
         StoveRunner.Info("取消 #" + taskId + " " + t.DishName + "：" + note);
-        StoveRunner.DropActive(furnitureId);
+        StoveRunner.DropRecords(furnitureId);
         QueueState.Remove(furnitureId, taskId);
         StoveRunner.TasksChanged(stove, t);
         return true;

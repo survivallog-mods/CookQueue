@@ -304,7 +304,11 @@ internal static class StoveRunner
     internal static List<long> ActiveBench(long furnitureId, CookTask t) =>
         _active.TryGetValue(furnitureId, out var r) && r.Task == t ? r.BenchIds : null;
 
-    internal static void DropActive(long furnitureId) => _active.Remove(furnitureId);
+    internal static void DropRecords(long furnitureId)
+    {
+        _active.Remove(furnitureId);
+        _pending.Remove(furnitureId);
+    }
 
     public static bool StoveView(long furnitureId, out StoveView view)
     {
