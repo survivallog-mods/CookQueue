@@ -61,7 +61,7 @@
     var CK = {
         data: null, allow: {}, byId: {}, doc: null, win: null, obs: null, on: false, name: '', sig: '', cmds: [],
         open: false, pend: {}, undrained: false, pendAt: 0, confirm: 0, confirmAt: 0,
-        done: 0, doneAt: 0, cooking: false, hookedDoc: null, drawHook: null, modalHook: null,
+        done: 0, doneAt: 0, cooking: false, hookedDoc: null, redrawn: null, drawHook: null, modalHook: null,
 
         ui: function () { return page() ? 2 : 1; },
         drain: function () {
@@ -150,6 +150,11 @@
         var doc = CK.doc;
         CK.on = true;
         hook();
+        if (CK.redrawn !== doc) {
+            CK.redrawn = doc;
+            var first = doc.querySelector('#recipeList .book-item');
+            if (CK.win.State.lastRecipes.length && !(first && first.__cqId)) CK.win.renderRecipeListFromData(CK.win.State.lastRecipes);
+        }
         if (!doc.getElementById('cq-style')) {
             var style = doc.createElement('style');
             style.id = 'cq-style';
@@ -183,6 +188,7 @@
         each(doc.querySelectorAll('#recipeList .book-item, #recipeList .recipe-variants'), function (el) { delete el.__cqId; });
         CK.on = false;
         CK.byId = {};
+        CK.redrawn = null;
         CK.sig = '';
         CK.confirm = 0;
         if (styled) CK.win.dispatchEvent(new CK.win.Event('resize'));

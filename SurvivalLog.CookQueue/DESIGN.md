@@ -396,7 +396,8 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - 页面重建（关了再开、Root 重载 iframe）后新文档里什么都没有：挂上去时用上一份快照直接重画，不等下一次推送。换文档必然重置渲染签名。换的要是另一个灶台，签名里有灶台 id，通道马上会推新的。
 - 「排队」按钮的重挂用 `MutationObserver` 监听 `#recipeList` 的直接子节点变化（官方每次重绘都是清空再重建）。回调在官方重绘之后、下一次绘制之前跑，按钮不闪也不重复。不开 `subtree`。
 - 某一行是哪个菜谱，以标记为准。页面的 `renderRecipeListFromData` 是顶层函数，页面里都按全局名字调它，所以包了一层：先调原函数，它一返回就给第 i 个 `.book-item` 打上 `recipes[i].recipeId`，给每个 `.recipe-variants` 容器打上它所属那条的 `recipeId`，并把这次的 `recipes` 留一份查 `variantsJson`。原函数返回的那一刻 DOM 顺序和参数一定一致：别的 mod 要重排得等 `MutationObserver`，那是这一轮脚本跑完以后的事；之后节点被挪走，标记跟着节点走。标记是节点上的一个 JS 属性（`__cqId`），不写 HTML 属性。CabinetEverywhere 的 `CookingFx` 排序标签只挪 DOM、不改 `State.lastRecipes`，靠下标或菜名都会错位。
-- 没有标记的行（包装装上之前官方已经画好的那批）才按下标对应 `State.lastRecipes[i]`，并按菜名和是否锁定核对；核对不上就按菜名找唯一的一条，对不上或有歧义不放按钮。变体容器有标记时，第 k 个 `.variant-row` 就是 `JSON.parse(r.variantsJson)[k]`（`r` 取容器标记的那条）；没有标记时才靠「紧跟在哪一行后面」加食材文字核对。注入之后官方每重绘一次（展开 / 收起、解锁、食材变化、语言包），整张列表就都有标记。
+- 接上一个文档时装好包装，如果 `State.lastRecipes` 非空而列表里的行还没有标记，就主动调一次官方的 `renderRecipeListFromData(State.lastRecipes)`，让标记从界面打开起就在。每个文档只调一次，之后的快照不再调；页面重建或重载后的新文档再调一次，撤掉注入时标记被删掉，同一文档重新接入也再调一次。展开状态由官方的 `expandedRecipeGroups` 保管，这次重绘不会把展开的合并条目收起；它会照常带出别的 mod 的重排。
+- 没有标记的行（页面被 Root 收起期间官方重绘的那一批）才按下标对应 `State.lastRecipes[i]`，并按菜名和是否锁定核对；核对不上就按菜名找唯一的一条，对不上或有歧义不放按钮。变体容器有标记时，第 k 个 `.variant-row` 就是 `JSON.parse(r.variantsJson)[k]`（`r` 取容器标记的那条）；没有标记时才靠「紧跟在哪一行后面」加食材文字核对。
 - 放「排队」的条件：普通行 = 已解锁、不是合并条目（`variantCount > 1` 才是）、`recipeId` 在快照的 `allowed` 里；变体行 = 没有 `LockText`、`RecipeId` 在 `allowed` 里。不看够不够料：不够料的也放，点了由 C# 飘「食材不足」。折叠的合并条目本身不放。按钮的点击一律 `stopPropagation`，不触发官方行自己的「填装」。
 - 面板渲染分两路。结构签名 = 任务数组、供热类型和百分比、`phase`、在做的菜、`pause`、`resume`、`reserved`、正在确认取消的任务 id。没变只更新进度文本和进度条（「正在做：X N%」「烹饪中 N%」），不动列表；变了才整块重画。列表顺序照原型：烹饪中在前，挂起次之，排队中在后。
 - 点了之后到快照回来之前，被点的那个控件禁用（同一个菜谱的「排队」、那一行的取消键、「继续」各记一笔），防止连点重复入队。要等通道 `drain` 过一次之后的下一份快照才解除（防止比命令先到的快照把它提前放开）；3 秒等不到也解除，不会卡在禁用态。
