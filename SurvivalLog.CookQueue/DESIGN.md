@@ -30,7 +30,8 @@
 | QueueState.cs | 数据模型与快照：任务、灶台队列、灶台即时状态、记账并集、`SnapshotJson`（§4）；纯托管对象，不碰游戏对象 |
 | IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类，`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
 | IngredientPool.cs | 取料池（§5.1、§5.2）：容器枚举与排除名单（5 秒缓存）、物品准入过滤、产出托管候选表；游戏单例从这里取 |
-| SelfTestHarness.cs | 临时点检入口，Task 8 整个文件删掉（§6） |
+| StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 领取 / 退回；只调官方接口并核验结果，不做队列逻辑、不打日志 |
+| SelfTestHarness.cs | 临时点检入口，Task 8 整个文件删掉（§7） |
 
 ## 4. 数据模型（QueueState.cs）
 
@@ -153,10 +154,64 @@
 
 100 黑暗料理不可排队：它不是一道菜，虽然表快照里各普通灶台的 `AllowedRecipes` 都含它、需求件数是 0。`StoveAllows` 对它恒为 false，`AllowedRecipes` 的结果里也不带它；`Pick` 对它返回 `Shortage`。
 
-## 6. 临时点检入口（开发期，Task 8 删）
+## 6. 灶台接口（StoveOps.cs）
 
-- 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检，这个值同时是点检用的菜谱 id（见下面 Task 3 的步骤）。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
-- `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；每个进程只触发一次。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。
+把驱动一个灶台要用的官方接口包成一个个动作，运行器只调这一层。只做「调官方接口 + 核验结果」：不判断该不该开火、不管理任务状态、不打日志，结果都通过返回值交给调用方。世界单例复用 `IngredientPool` 的 `AM()` / `IM()` / `CM()`，世界实例自己取（`BaseSingleton<BattleLogicWorld>`，没建好或取不到按 null 算）。
+
+| 方法（都是静态方法） | 做什么 | 靠哪些官方接口 |
+|---|---|---|
+| `FindStove(furnitureId)` | 按家具实例 id 找灶台；找不到、世界还没建好、读取抛异常都返回 null | `AgentManager.GetAgent(long)`，结果 `TryCast<Furniture>()` |
+| `Comp(f)` | 取烹饪组件 | `AgentTools.GetAgentComponent<CookingComponent>(f)` |
+| `CookCfg(c)` | 取灶台的烹饪配置 | `CookingComponent.GetCookFurnitureConfig()` |
+| `Bench(f)` | 台面上的物品，逐个拷进托管 `List<ItemData>`，不留 Il2Cpp 列表引用；元素是 Il2Cpp 对象，调用方不要长期持有 | `ItemManager.GetItemDataList(f.InstanceId)`（台面的主人就是灶台家具实例） |
+| `HeatOk(c, cfg, out pauseReason)` | 供热检查。燃料型（`CookType == 1`）没有燃料槽 → false、「燃料不足」；电力型（`CookType == 2`）且停电 → false、「停电」；其余 true、空串 | `CookingComponent.GetFuelSlots()`、`PowerManager.IsPowerOff()` |
+| `FuelPercent(c)` | 燃料型取第一个燃料槽的 `(int)((1 - BurnProgress) * 100)`，没有燃料槽给 0；其它给 100 | `GetFuelSlots()`、`CookingFuelSlot.BurnProgress`、`GetCookFurnitureConfig().CookType` |
+| `CookDuration(recipeId, cfg)` | `recipe.CookTime / (cfg.SpeedRate > 0 ? cfg.SpeedRate : 1f)`，和官方界面层 `CalcCookDuration` 给单锅算时长的算法一致。时长是调用方算好传给灶台的，灶台自己不查 `CookTime` | `ConfigManager.Get_Config_CookingRecipe(int)`、`Config_CookingRecipe.CookTime`、`Config_FurnitureCook.SpeedRate` |
+| `MoveToBench(furnId, ids, origOwner)` | 逐件搬上台面并核验（§6.1） | `ItemManager.OnCookingQuickMoveSilent(itemId, from, to)`（**私有**，interop 直调） |
+| `MoveBack(furnId, ids, origOwner)` | 把 `ids` 里还在台面上的搬回原容器（§6.1） | `ItemManager.TryQuickMoveItems(ids, from, to, silent: true)` |
+| `Validate(f, recipeId, cfg)` | 用灶台自己的校验复核这组食材认不认这个菜谱（防黑暗料理）。调用方式和灶台收到开火通知时做的复核是同一次调用 | `Furniture.ValidateClientRecipeIds(recipeIds, workbenchItems, cookConfig)`（**私有**，interop 直调） |
+| `Start(f, recipeId, cookDuration, out dark)` | 发官方开火通知并核对结果（§6.2） | `CookingStartData`、`EventDispatcherTools.NotifyInstance<CookingStartData>(f.InstanceId, EnumNotify_Cooking.CookingStart, data)` |
+| `Stop(f)` | 发官方停止通知。灶台没在烧是空操作；在烧时结算已烧的燃料再停火。同步完成 | `EventDispatcherTools.NotifyInstance(f.InstanceId, EnumNotify_Cooking.CookingStop)` |
+| `CanCollect(f)` | 队长背包放不放得下台面上的全部物品 | `ItemManager.CanMoveAllInto(f.InstanceId, ActionDispatcher.GetLeadingRoleAgentId())` |
+| `Collect(f)` | 官方领取：只有 `HasPendingProduct` 为 true 才动手，把台面上的物品放进队长背包，放不下的掉在家具脚下。调用前必须先问 `CanCollect` | `Furniture.DoCookingProductPickup()` |
+| `ReturnToBag(f, items)` | 逐件退回队长背包，返回成功件数 | `ItemManager.TryReturnCookingIngredientToBag(item, 背包 id, item.OrigBagPos)`、`ActionDispatcher.GetLeadingRoleAgentId()` |
+
+interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私有）、`Furniture.ValidateClientRecipeIds`（私有）、`BattleLogicWorld.IsPause` / `_ItemManager` / `_AgentManager` / `_PowerManager`（internal）。其余都是公开成员。通知枚举值、`CookingStartData` 的字段形状和这两个私有方法要登记到 `moddeps.json`（Task 8）。
+
+### 6.1 搬上台面与退回
+
+- `origOwner`（实例 id → 搬之前的容器 id）由 `MoveToBench` 填，`MoveBack` 靠它决定每件退到哪里。调用方每次派发传一个新字典，并在 `MoveToBench` 之后继续留着它，退回时用。
+- `MoveToBench` 逐件记下当前容器，调官方的烹饪搬运路径搬过去。搬完逐件核对 `ItemData.OwnerId == furnId`，全部到位返回 true。
+- 官方搬运路径会先把「能用多次」的食材拆出一个新实例再搬（§6.3）：新实例上台面，原实例留在原处。所以 `MoveToBench` 每搬一件就看一眼台面上新出现了哪些实例，新出现的都记进 `origOwner`，容器记为来源食材的容器。
+- 有任何一件没按原 id 到位：把这次搬上来的全部实例（包括拆出来的）调 `MoveBack` 退回，返回 false。
+- `MoveBack` 只处理 `ids` 里此刻还在台面上的实例，按原容器分组调 `TryQuickMoveItems`，搬完逐件核对有没有离开台面。全部离开返回 true；放不回原容器的留在台面，返回 false，由调用方对还留在台面上的调 `ReturnToBag` 兜底。
+- `MoveToBench`、`MoveBack` 靠核对物品位置判断结果，不看官方调用的返回值；`ReturnToBag` 按官方返回值计成功件数。`OnCookingQuickMoveSilent`、`TryQuickMoveItems`、`TryReturnCookingIngredientToBag` 抛异常按这一件没搬成处理，读不到的实例（已经不存在）按没到位处理；这三个方法的异常不抛给调用方。
+
+### 6.2 校验与开火
+
+- `Validate`：送只含 `recipeId` 的 `List<int>`，结果里有 `recipeId` 才算通过。抛异常按不通过处理，因为调用方是靠这个返回值决定要不要退回台面食材的。
+- `Start`：`RecipeIds` 是只含 `recipeId` 的新 `List<int>`，`CookDuration` 用传入值，发开火通知。通知是同步的，返回后读灶台：`MatchedRecipeId == 100`（黑暗料理）时 `dark` 为 true；`State == Running` 且不是黑暗料理才返回 true。通知链上抛异常不往上抛，照样读灶台实际状态，`dark` 以实际状态为准。
+- 只能给空闲的灶台发 `Start`，这一层不拦：灶台收到开火通知不检查忙闲（ADR-0002），往正在做的灶台再发一次会冲掉在做的锅。
+- `Comp`、`CookCfg`、`HeatOk`、`FuelPercent`、`CookDuration`、`Stop`、`CanCollect`、`Collect` 不做异常保护，异常原样抛给调用方。
+
+### 6.3 已知缺口：能用多次的食材
+
+官方搬运路径（`CookingQuickMoveCore`）在搬之前会调 `SplitItem`：食材堆叠上限是 1、不是无限使用、最大使用次数大于 1、剩余使用次数大于 1（`ItemData.UseTimes > 1`）时，从原实例拆出一个只用一次的新实例，新实例搬上台面，原实例少一次使用次数、留在原处。
+
+2026-12-05 的表快照里，可烹饪食材 140 种，其中 57 种 `Config_Item.UseTimes > 1`（精制碘盐、酿造酱油、白砂糖、冷冻肉类和蔬菜等）；固定菜谱 410 条里 274 条至少用到一种。选料器现在会选中它们，而拆出来的新实例 id 和记账的 id 对不上，所以这类食材在 `MoveToBench` 里恒为「没到位」，整份退回、任务挂起「食材搬不上台面」，不会留下东西在台面上。怎么支持这类食材（选料时排除，还是搬运前由队列自己拆出一件并改记新 id）待定，定了以后 §6.1 和选料器一起改。
+
+## 7. 临时点检入口（开发期，Task 8 删）
+
+- 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检，这个值同时是点检用的菜谱 id（见下面 Task 3、Task 4 的步骤）。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
+- `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；触发部分每个进程只做一次，开火成功后的出锅跟进不受这个闸门限制（Task 4 的步骤）。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。
 - Task 2 的步骤：建 3 条假任务（cooking / queued / blocked，菜名带中文、引号、反斜杠）挂到假灶台 id -1 上，调一次 `SnapshotJson`，打一行 `[CookQueue.SelfTest] 快照: {...}`。
 - Task 3 的步骤（接在快照那一行之后、删假灶台之前）：选两个菜谱各跑一次 `Pick(recipeId, 2, new HashSet<long>(), …)`。第一个：`SelfTestRecipe` 的值是 `_Config_CookingRecipe_Dict` 里存在的菜谱 id 时就用它，否则退回 id 最小的 `SpecificItems` 非空的菜谱；哪一个先打一行 `[CookQueue.SelfTest] 点检菜谱 <菜谱名>(<id>)：<原因>` 说明用的是哪个、为什么，原因是「按 SelfTestRecipe 指定」或「非有效菜谱 id（SelfTestRecipe=<值>），退回 id 最小的固定菜谱」。第二个固定是 id 最小的 `TagCombo` 非空的菜谱。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
-- 两轮步骤都只读游戏数据、只打日志，不改任何游戏状态；最后把假灶台从 `Stoves` 里删掉。
+- Task 4 的步骤（接在取料池那一行之后）：对当前打开的灶台，用「点检菜谱」真的做一道菜。灶台 id 取烹饪界面状态 `State_Web_Cooking.CurrentFurnitureId`（`ReduxUISystem.GetStateByUI(WebUI_Cooking 的类型)`，模板 `QueueUi.ToolTableState()` 同款写法，取不到按 0 算）。每一步打一行 `[CookQueue.SelfTest] 灶台 …`：
+  - 前置：灶台找得到、`CookingComponent.State == Idle`、台面是空的。任何一条不满足就打「灶台当前不空闲或台面不空，跳过开火点检」，什么都不动。
+  - 灶台的 `CookCfg.CookMode` 不是 0（火锅、压制）也跳过，另打一行原因：队列只支持普通模式，给火锅灶台发开火通知会走进官方的火锅流程。
+  - `Pick(菜谱 id, 1, 空的 exclude, …)` 失败：打失败原因，结束。
+  - `MoveToBench` → `Validate` → `Start`（时长用 `CookDuration`），每步打一行结果；开火那一行带灶台实际的 `State`、`MatchedRecipeId` 和时长。这一步不先查 `StoveAllows`，为的是能用一个灶台名单里没有的菜谱验证 `Validate` 会拦。
+  - 任何一步失败（包括中途抛异常）：灶台在烧或是黑暗料理就先 `Stop`，再 `MoveBack`，还留在台面上的 `ReturnToBag`，打一行「已退回食材」（`MoveBack` 结果、退回背包件数、台面剩余件数），不开火。
+  - `Start` 成功：世界是暂停的就调一次 `BattleLogicWorld.OnResume()` 并打一行「世界原本是暂停的，已恢复」。
+  - 后续跟进：记下灶台和开火时刻，之后每 0.5 秒看一眼；`HasPendingProduct` 变成 true（或超过 60 秒）时打一行 `CanCollect` 的结果，为 true 就 `Collect` 并再打一行领取后台面的件数。只跟进一次，做完就不再有事；灶台找不到或跟进抛异常时打一行后结束。
+- Task 2、Task 3 的步骤只读游戏数据、只打日志；Task 4 的步骤会真的搬食材、开火、领取。最后把假灶台从 `Stoves` 里删掉。
