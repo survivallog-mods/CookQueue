@@ -105,10 +105,7 @@ internal static class StoveRunner
         if (_pending.ContainsKey(id)) { CollectPending(stove); return; }
         if (stove.PauseReason == QueueState.PauseManual) return;
         Recover(stove);
-        var f = StoveOps.FindStove(id);
-        var comp = f == null ? null : StoveOps.Comp(f);
-        var cfg = comp == null ? null : StoveOps.CookCfg(comp);
-        if (cfg == null) { Pause(stove, PauseMissing); return; }
+        if (!StoveUsable(id, out var f, out var comp, out var cfg)) { Pause(stove, PauseMissing); return; }
         Lift(stove, PauseMissing);
         if (_active.ContainsKey(id)) { SyncHeat(stove, comp, cfg); return; }
         if (comp.State != CookingState.Idle) return;
@@ -123,8 +120,7 @@ internal static class StoveRunner
     {
         long id = stove.FurnitureId;
         var t = _pending[id];
-        var f = StoveOps.FindStove(id);
-        if (f == null || StoveOps.Comp(f) == null) { Pause(stove, PauseMissing); return; }
+        if (!StoveUsable(id, out var f, out _, out _)) { Pause(stove, PauseMissing); return; }
         try
         {
             if (!StoveOps.CanCollect(f)) { Pause(stove, PauseBag); return; }
@@ -304,10 +300,18 @@ internal static class StoveRunner
     internal static List<long> ActiveBench(long furnitureId, CookTask t) =>
         _active.TryGetValue(furnitureId, out var r) && r.Task == t ? r.BenchIds : null;
 
-    internal static void DropRecords(long furnitureId)
+    internal static void DropRecords(long furnitureId, CookTask t)
     {
-        _active.Remove(furnitureId);
-        _pending.Remove(furnitureId);
+        if (_active.TryGetValue(furnitureId, out var r) && r.Task == t) _active.Remove(furnitureId);
+        if (_pending.TryGetValue(furnitureId, out var p) && p == t) _pending.Remove(furnitureId);
+    }
+
+    internal static bool StoveUsable(long furnitureId, out Furniture f, out CookingComponent comp, out Config_FurnitureCook cfg)
+    {
+        f = StoveOps.FindStove(furnitureId);
+        comp = f == null ? null : StoveOps.Comp(f);
+        cfg = comp == null ? null : StoveOps.CookCfg(comp);
+        return cfg != null;
     }
 
     public static bool StoveView(long furnitureId, out StoveView view)

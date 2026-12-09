@@ -47,9 +47,7 @@ internal static class QueueCommands
         msg = "已取消，食材没动过";
         try
         {
-            var f = StoveOps.FindStove(furnitureId);
-            var comp = f == null ? null : StoveOps.Comp(f);
-            bool gone = comp == null || StoveOps.CookCfg(comp) == null;
+            bool gone = !StoveRunner.StoveUsable(furnitureId, out var f, out var comp, out _);
             bool pending = StoveRunner.IsPending(furnitureId, t);
             bool fresh = t.Status == TaskStatus.Cooking && !gone && comp.HasPendingProduct;
             var ids = StoveRunner.ActiveBench(furnitureId, t);
@@ -79,7 +77,7 @@ internal static class QueueCommands
             return false;
         }
         StoveRunner.Info("取消 #" + taskId + " " + t.DishName + "：" + note);
-        StoveRunner.DropRecords(furnitureId);
+        StoveRunner.DropRecords(furnitureId, t);
         QueueState.Remove(furnitureId, taskId);
         StoveRunner.TasksChanged(stove, t);
         return true;
