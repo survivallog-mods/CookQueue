@@ -152,15 +152,15 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
   - `bool Resume(long furnitureId)`（返回是否解除了一次「手动停止」暂停）
   - `bool StoveView(long furnitureId, out StoveView view)`
   - `void FastPoll()`
-- 文案常量（原样使用）。整队暂停：`燃料不足`、`停电`、`背包已满`、`台面有物品`、`手动停止`。任务挂起：`灶台已拆除`、`食材不足（缺：X）`、`食材搬不上台面`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火`、`烹饪被打断：食材被取走`。飘字：`已加入烹饪队列：X（食材已记账，还在原处）`、`食材不足，无法加入（缺：X）`、`有食材是整堆的，先拆堆再排队`、`这个灶台做不了这道菜`、`已取消，食材没动过`、`已停火，食材退回背包`、`已停火，有食材留在灶台台面（背包放不下）`、`这一份已停止，食材退回背包`。
+- 文案常量（原样使用）。整队暂停：`燃料不足`、`停电`、`背包已满`、`台面有物品`、`手动停止`、`灶台不可用`。任务挂起：`食材不足（缺：X）`、`食材搬不上台面`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火`、`烹饪被打断：食材被取走`。飘字：`已加入烹饪队列：X（食材已记账，还在原处）`、`食材不足，无法加入（缺：X）`、`有食材是整堆的，先拆堆再排队`、`这个灶台做不了这道菜`、`已取消，食材没动过`、`已停火，食材退回背包`、`已停火，有食材留在灶台台面（背包放不下）`、`这一份已停止，食材退回背包`。
 
-- [ ] **Step 1: 实现 `Enqueue` / `Cancel` / `Resume`**——`Enqueue`：`StoveAllows` 不通过 → 「这个灶台做不了这道菜」；`Pick(recipeId, 1, 其它任务对每个实例的占用次数, …)` 失败 → 对应飘字（占用次数的算法：遍历其它任务的 `ReserveGroups`，同一个实例 id 每出现一次算占一次）；成功 → 这个灶台上有同菜谱的 `Queued` 任务就加 1 份并追加一组，否则新建任务；`SyncReservedIds()`。`Cancel`：`Queued` / `Blocked` 直接出队，飘字「已取消，食材没动过」；`Cooking` → `StoveOps.Stop` → 在制表里记的实际台面 id 对应的、还在台面上的食材 `ReturnToBag`（没全退回去就是「有食材留在灶台台面」那条）→ 出队。刚出锅、还在待领表里的那一份不能取消：返回 false，飘字「这一份刚出锅，领取后才能取消」。`Cancel` 不返回空的 `msg`。`Resume`：这个灶台的 `PauseReason` 是「手动停止」就清掉并返回 true
+- [ ] **Step 1: 实现 `Enqueue` / `Cancel` / `Resume`**——`Enqueue`：`StoveAllows` 不通过 → 「这个灶台做不了这道菜」；`Pick(recipeId, 1, 其它任务对每个实例的占用次数, …)` 失败 → 对应飘字（占用次数的算法：遍历其它任务的 `ReserveGroups`，同一个实例 id 每出现一次算占一次）；成功 → 这个灶台上有同菜谱的 `Queued` 任务就加 1 份并追加一组，否则新建任务；`SyncReservedIds()`。`Cancel`：`Queued` / `Blocked` 直接出队，飘字「已取消，食材没动过」；正在做的那一份灶台已经找不到了 → 丢掉在制记录、出队，飘字「已取消（灶台已不在）」；`Cooking` → `StoveOps.Stop` → 在制表里记的实际台面 id 对应的、还在台面上的食材 `ReturnToBag`（没全退回去就是「有食材留在灶台台面」那条）→ 出队。刚出锅、还在待领表里的那一份不能取消：返回 false，飘字「这一份刚出锅，领取后才能取消」。`Cancel` 不返回空的 `msg`。`Resume`：这个灶台的 `PauseReason` 是「手动停止」就清掉并返回 true
 - [ ] **Step 2: 实现轮询骨架和界面开关沿**——`FastPoll` 每帧：`BattleLogicWorld` 实例变了 → `QueueState.ClearAll()` 并清运行器自己的记录（在制表、待领表）；然后做完成检测（Step 6），再按 0.5 秒节流进 `Poll`。`Poll` 开头看烹饪界面：`ReduxUISystem.IsUIActive(typeof(WebUI_Cooking))` 从 false 变 true 时，有队列在制且 `BattleLogicWorld.Instance.IsPause` 为 true → 调 `BattleLogicWorld.Instance.OnResume()` 并打日志；界面开着时记下 `State_Web_Cooking.CurrentFurnitureId`；从 true 变 false 时对这个灶台 id 调 `Resume`
 - [ ] **Step 3: 实现每轮的前置部分**——对每个有任务的灶台，依次：
   ①这个灶台在本队列的「待领表」里（有做完没领走的成品）→ `CanCollect` 成立就 `Collect` 并按 Step 6 收尾，不成立就把暂停设成「背包已满」；两种情况本轮都到此为止
   ②`PauseReason` 是「手动停止」→ 本轮到此为止
   ③恢复挂起的任务：对每个 `Blocked` 任务，挂起原因不是 `灶台已拆除`、`食材搬不上台面`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火` 这五种时，用 `Pick(recipeId, task.Left, 其它任务对每个实例的占用次数, …)` 重新选料（占用次数按全部灶台的全部任务算：账本是全局的），成功就换掉 `ReserveGroups`、转 `Queued`、调 `SyncReservedIds()`、打日志。同一个挂起任务的重选每隔 2 秒最多试一次
-  ④前置条件：灶台找不到 → 这个灶台的任务全部挂起 `灶台已拆除`，本轮到此为止；`CookingComponent.State` 不是 `Idle` → 等下一轮；台面不空 → 暂停 `台面有物品`；`HeatOk` 不成立 → 暂停为它给的原因。上一轮的 `燃料不足`、`停电`、`台面有物品` 这次条件解除了就清掉
+  ④前置条件：灶台找不到 → 整队暂停 `灶台不可用`，本轮到此为止（任务不挂起；灶台回来后自动继续）；`CookingComponent.State` 不是 `Idle` → 等下一轮；台面不空 → 暂停 `台面有物品`；`HeatOk` 不成立 → 暂停为它给的原因。上一轮的 `燃料不足`、`停电`、`台面有物品` 这次条件解除了就清掉
 - [ ] **Step 4: 实现派发**——接 Step 3，取第一个 `Queued` 的任务（跳过 `Blocked` 的）：
   - `ReserveGroups[0]` 里有实例已经找不到（`ItemManager.GetItemData` 为 null）→ 用 `Pick` 重选全部剩余份数；失败 → 挂起 `食材不足（缺：X）`，本轮结束
   - `StoveOps.MoveToBench` 返回 false → 挂起 `食材搬不上台面`；成功时把 `benchIds`（真正上了台面的实际实例 id）连同灶台、任务一起记进运行器的在制表
@@ -169,7 +169,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
   - 每个失败的分支在 `MoveBack` 之后，对还留在台面上的本份食材调 `ReturnToBag`
   - 成功 → 任务转 `Cooking`，把灶台记进运行器的在制表；此时烹饪界面开着且世界是暂停的 → `OnResume()`（spec §5.8 第 2 个时刻）。打一条日志：菜名、第几份、搬了哪几件
 - [ ] **Step 5: 实现 `StoveView`**——`view.Phase`：在制表里有这个灶台且 `State` 不是 `Idle` → `cooking`；待领表里有 → `done`；否则 `idle`。`Cooking` = 在制任务的菜名。`Progress` = `(int)(Comp.GetCookingProgress() * 100)`。`Heat`：`cfg.CookType == 1` → `fuel`，`HeatPct` = `StoveOps.FuelPercent`；否则 `power`，`HeatPct` = 100。灶台找不到时返回 false。`Supported` = 这个灶台 `CookCfg.CookMode == 0`
-- [ ] **Step 6: 实现完成检测和收尾**——`FastPoll` 里对在制表的每个灶台读 `State`，回到 `Idle` 就处理：
+- [ ] **Step 6: 实现完成检测和收尾**——`FastPoll` 里对在制表的每个灶台读 `State`，回到 `Idle` 就处理（灶台找不到时不收尾也不丢记录，等它回来；这一段读状态和收尾的代码包在逐台的 try/catch 里，抛异常不丢在制记录）：
   - `HasPendingProduct` 为 true → 把灶台放进待领表，交给下一轮 Step 3 的 ①
   - 没有待领成品，台面上属于这一份的食材（在制表里记的实际台面 id）一件不少 → 玩家在官方界面点了停止：这些食材 `ReturnToBag`，灶台暂停设成 `手动停止`，飘字「这一份已停止，食材退回背包」（有食材留在台面上时改飘「这一份已停止，有食材留在灶台台面（背包放不下）」；这里不再另发「队列已暂停」），然后按下面一条收尾，但不做 `stove.Done++`
   - 没有待领成品，食材缺了 → 被人取走：台面上剩下的本份食材 `ReturnToBag`，任务挂起 `烹饪被打断：食材被取走`
