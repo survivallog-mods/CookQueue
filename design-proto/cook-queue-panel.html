@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CookQueue 原型 · 烹饪队列</title>
+<!-- ═══════════════════════════════════════════════════════════════════
+     一次性原型（throwaway）：回答「入队不搬食材、原地记账、轮到再取」这套
+     规则跑起来对不对。数据全假，只演示状态机；界面只是示意，不是产品代码。
+     视觉 token 取自官方 Cooking.html（gamekb 2026-12-05）。
+     ═══════════════════════════════════════════════════════════════════ -->
+<style>
+:root {
+    --gold: #fbb034; --orange: #ff9500; --red: #e05555; --green: #a4b546;
+    --tx: #fcfcfc; --tx2: #c0c0c0; --tx3: #948d88; --line: rgba(255, 255, 255, .16);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: #141010; color: var(--tx); padding: 16px; font: 14px/1.6 "Microsoft YaHei", "PingFang SC", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+h1 { font-size: 20px; margin: 0 0 6px; }
+h2 { font-size: 15px; margin: 0 0 8px; color: var(--gold); }
+.proto-banner { max-width: 1280px; margin: 0 auto 14px; padding: 10px 14px; border: 1px dashed rgba(251, 176, 52, .45); border-radius: 8px; background: rgba(251, 176, 52, .06); color: #e8dcc8; }
+.proto-banner p { margin: 0; }
+.proto-banner b { color: var(--gold); }
+.wrap { max-width: 1280px; margin: 0 auto; display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+.drive { flex: 0 0 380px; display: flex; flex-direction: column; gap: 14px; }
+.card { background: #1c1816; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.kv { display: grid; grid-template-columns: 92px 1fr; gap: 3px 10px; margin: 0; }
+.kv dt { color: var(--tx3); }
+.kv dd { margin: 0; }
+.last { margin-top: 8px; padding: 7px 10px; border-left: 3px solid var(--gold); background: rgba(251, 176, 52, .08); color: #f3e6cc; min-height: 34px; }
+.bad { border-left-color: var(--red); background: rgba(224, 85, 85, .1); color: #f3c9c9; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn { min-height: 34px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: #2a2420; color: var(--tx); }
+.btn:hover:not(:disabled) { border-color: var(--gold); color: var(--gold); }
+.btn.on { background: rgba(251, 176, 52, .16); border-color: var(--gold); color: var(--gold); }
+.items { display: grid; gap: 6px; }
+.item { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: #231d1a; border: 1px solid transparent; }
+.item.res { border-color: rgba(251, 176, 52, .55); }
+.item.bench { border-style: dashed; }
+.item .nm { min-width: 34px; font-weight: bold; }
+.item .meta { flex: 1; color: var(--tx3); font-size: 13px; }
+.item .own { color: var(--gold); font-size: 13px; }
+.item button { min-height: 26px; padding: 0 8px; font-size: 12px; border-radius: 4px; border: 1px solid rgba(224, 85, 85, .55); background: transparent; color: #f0a0a0; }
+.item button:hover { background: rgba(224, 85, 85, .16); }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.tab { padding: 3px 10px; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: var(--tx2); font-size: 13px; }
+.tab.on { background: var(--gold); border-color: var(--gold); color: #231a05; font-weight: bold; }
+.sc-desc { margin: 0 0 10px; color: var(--tx2); }
+.steps { display: grid; gap: 6px; }
+.step { text-align: left; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: #231d1a; }
+.step.done { opacity: .5; }
+.step.now { border-color: var(--gold); background: rgba(251, 176, 52, .12); color: var(--gold); font-weight: bold; }
+.trail { margin: 0; padding-left: 18px; color: var(--tx2); font-size: 13px; max-height: 150px; overflow: auto; }
+.trail li:first-child { color: var(--tx); }
+
+.preview { flex: 1 1 980px; min-width: 980px; }
+.pv-head { margin: 0 0 8px; color: var(--tx3); }
+.cooking-system { position: relative; display: flex; gap: 20px; min-height: 560px; padding: 16px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, .18);
+    background: radial-gradient(circle at center bottom, rgba(251, 176, 52, .25) 0, transparent 65%), linear-gradient(135deg, rgba(65, 52, 45, .96), rgba(35, 28, 24, .98));
+    box-shadow: 0 25px 60px rgba(0, 0, 0, .8), inset 0 1px 0 rgba(255, 255, 255, .15); overflow: hidden; }
+.gp { display: flex; flex-direction: column; background: linear-gradient(180deg, rgba(55, 48, 44, .85), rgba(35, 28, 25, .95)); border: 1px solid rgba(255, 255, 255, .15); border-radius: 8px; padding: 15px;
+    box-shadow: inset 0 2px 10px rgba(0, 0, 0, .4), 0 4px 15px rgba(0, 0, 0, .2); }
+.gp.left { width: 290px; }
+.gp.mid { width: 220px; }
+.gp.right { width: 290px; }
+.gp-title { display: flex; align-items: center; gap: 8px; width: 100%; margin-bottom: 12px; font-size: 16px; font-weight: bold; color: var(--gold); letter-spacing: 1px; text-shadow: 0 0 10px rgba(251, 176, 52, .4); }
+.rc { font-size: 12px; font-weight: normal; color: var(--tx2); letter-spacing: 0; }
+.cq-capsule { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 13px; border: 1px solid rgba(251, 176, 52, .5);
+    background: rgba(20, 15, 12, .8); color: var(--gold); font-size: 12px; font-weight: bold; letter-spacing: 0; text-shadow: none; }
+.cq-capsule:hover { background: rgba(251, 176, 52, .14); border-color: var(--gold); }
+.bag-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.bag-tab { flex: 1; padding: 3px 0; text-align: center; font-size: 12px; color: var(--tx2); background: rgba(20, 15, 12, .55); border: 1px solid rgba(255, 255, 255, .12); border-radius: 6px; }
+.bag-tab.on { color: var(--gold); border-color: var(--gold); background: linear-gradient(180deg, rgba(251, 176, 52, .25), rgba(251, 176, 52, .1)); }
+.box { margin-bottom: 8px; }
+.box-t { font-size: 12px; color: var(--tx3); margin-bottom: 4px; }
+.slots { display: flex; flex-wrap: wrap; gap: 5px; min-height: 34px; padding: 5px; border-radius: 6px; background: rgba(20, 15, 12, .85); border: 1px solid rgba(255, 255, 255, .1); }
+.slot { position: relative; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 12px; font-weight: bold;
+    background: rgba(12, 9, 8, .8); border: 1px solid rgba(255, 255, 255, .12); color: var(--tx); }
+.slot.res { border-color: var(--gold); color: var(--gold); }
+.slot.res::after { content: "账"; position: absolute; right: -1px; bottom: -1px; font-size: 9px; line-height: 1; padding: 1px; color: #231a05; background: var(--gold); border-radius: 2px; }
+.slot.prod { background: rgba(169, 181, 70, .18); border-color: rgba(164, 181, 70, .7); color: #d6e39a; }
+.slot.ghost { color: var(--tx3); font-weight: normal; }
+.cap { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 12px; color: var(--tx2); }
+.bar { height: 5px; border-radius: 3px; background: rgba(0, 0, 0, .5); overflow: hidden; margin-bottom: 10px; }
+.bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #e67e22, var(--gold)); }
+.pot { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 5px; min-height: 118px; padding: 8px; margin-bottom: 10px; border-radius: 8px; background: rgba(20, 15, 12, .85); border: 1px dashed rgba(255, 255, 255, .22); }
+.fuel-row { display: flex; gap: 10px; align-items: center; min-height: 60px; padding: 10px; border-radius: 6px; background: rgba(0, 0, 0, .4); border: 1px dashed rgba(255, 255, 255, .2); }
+.fuel-slot { position: relative; width: 50px; height: 50px; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 4px; font-size: 11px; color: #a09a95;
+    background: rgba(20, 15, 12, .8); border: 1px solid rgba(255, 255, 255, .1); }
+.fuel-slot i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: rgba(255, 149, 0, .32); }
+.fuel-slot b { position: relative; font-weight: normal; }
+.fuel-slot.q { color: #6f6965; }
+.recipe-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.book-item { position: relative; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: var(--tx2); background: rgba(25, 20, 18, .85); border: 1px solid rgba(255, 255, 255, .1); }
+.book-item.ready { border-color: rgba(251, 176, 52, .35); }
+.book-item.insuff { opacity: .62; }
+.book-ico { flex-shrink: 0; width: 38px; height: 38px; display: flex; align-items: center; justify-content: center; border-radius: 5px; font-weight: bold; color: var(--gold); background: rgba(0, 0, 0, .45); border: 1px solid rgba(255, 255, 255, .12); }
+.book-bd { flex: 1; min-width: 0; }
+.book-nm { font-weight: bold; color: var(--tx); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.book-cost { font-size: 11px; margin-top: 2px; opacity: .65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-ready, .st-fill { flex-shrink: 0; font-size: 11px; color: var(--gold); }
+.st-fill { padding: 2px 8px; border-radius: 4px; background: rgba(251, 176, 52, .12); border: 1px solid rgba(251, 176, 52, .45); }
+.cq-enq { flex-shrink: 0; min-height: 26px; padding: 0 9px; border-radius: 4px; font-size: 12px; font-weight: bold; color: var(--gold); background: rgba(251, 176, 52, .1); border: 1px solid rgba(251, 176, 52, .55); }
+.cq-enq:hover { background: rgba(251, 176, 52, .24); border-color: var(--gold); }
+.cq-enq.plain { color: var(--tx); background: rgba(255, 255, 255, .07); border-color: rgba(255, 255, 255, .38); }
+.cq-enq.plain:hover { color: var(--gold); background: rgba(251, 176, 52, .14); border-color: var(--gold); }
+.cq-enq.mini { min-height: 0; font-size: 11px; font-weight: normal; }
+.book-side .st-fill, .cq-enq.mini { line-height: 1.25; padding: 1px 7px; }
+.book-side { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; }
+.book-acts { flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
+.cq-ico { flex-shrink: 0; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 4px; border: 1px solid rgba(255, 255, 255, .38); background: rgba(255, 255, 255, .07); color: var(--tx); }
+.cq-ico.gold { color: var(--gold); border-color: rgba(251, 176, 52, .45); background: rgba(251, 176, 52, .12); }
+.cq-ico:hover { color: var(--gold); border-color: var(--gold); background: rgba(251, 176, 52, .2); }
+.cq-ico svg { width: 14px; height: 14px; display: block; }
+.gp.right.wide { width: 390px; }
+.pv-switch { position: fixed; left: 50%; bottom: 16px; z-index: 50; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 22px; background: #f4f1ec; color: #1b1b1b; box-shadow: 0 6px 20px rgba(0, 0, 0, .55); font-size: 13px; }
+.pv-switch button { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: none; border-radius: 50%; background: #1b1b1b; color: #f4f1ec; font-size: 16px; line-height: 1; }
+.pv-switch button:hover { background: var(--gold); color: #1b1b1b; }
+.pv-switch span { min-width: 240px; text-align: center; font-weight: bold; }
+.bottom-controls { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+.pot-sec-title { margin-bottom: 6px; font-size: 14px; font-weight: bold; color: var(--gold); letter-spacing: 1px; }
+.prediction-list { min-height: 52px; padding: 8px; border-radius: 6px; font-size: 13px; background: rgba(20, 15, 12, .85); border: 1px solid rgba(255, 255, 255, .1); box-shadow: inset 0 2px 10px rgba(0, 0, 0, .6); }
+.prediction-empty { color: var(--tx3); }
+.warning-box { min-height: 18px; text-align: center; font-size: 13px; font-weight: bold; color: #ff8f8f; text-shadow: 0 1px 2px rgba(0, 0, 0, .8); }
+.action-buttons { display: flex; gap: 10px; }
+.cook-btn { flex-grow: 1; min-height: 44px; border: none; border-radius: 6px; font-size: 16px; font-weight: bold; color: #111; background: var(--gold); box-shadow: 0 4px 15px rgba(251, 176, 52, .4); }
+.cook-btn:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
+.stop-btn { display: none; flex-grow: 0; width: 80px; color: #fff; background: var(--red); }
+.progress-container { height: 12px; border-radius: 6px; overflow: hidden; background: rgba(10, 5, 0, .6); border: 1px solid rgba(255, 255, 255, .1); }
+.progress-bar { height: 100%; width: 0; border-radius: 6px; background: linear-gradient(90deg, #e67e22, var(--gold)); box-shadow: 0 0 12px rgba(251, 176, 52, .6); }
+.cq-panel { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); z-index: 5; display: none; width: 274px; max-height: 92%; flex-direction: column; overflow: hidden; border-radius: 12px;
+    background: linear-gradient(168deg, rgba(42, 32, 27, .97), rgba(22, 16, 14, .98)); border: 1px solid rgba(251, 176, 52, .4); box-shadow: 0 16px 50px rgba(0, 0, 0, .65); }
+.cq-panel.open { display: flex; }
+.cq-ph { display: flex; align-items: center; gap: 8px; padding: 11px 12px 9px; border-bottom: 1px solid rgba(255, 255, 255, .1); font-size: 15px; font-weight: bold; letter-spacing: 1px; }
+.cq-badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: bold; color: #231a05; background: var(--gold); }
+.cq-badge.zero { color: var(--gold); background: rgba(251, 176, 52, .18); }
+.cq-x { margin-left: auto; padding: 0 6px; border: none; background: none; color: #a09a95; font-size: 18px; line-height: 1; border-radius: 5px; }
+.cq-x:hover { color: #fff; background: rgba(255, 255, 255, .08); }
+.cq-st { padding: 8px 12px 10px; border-bottom: 1px solid rgba(255, 255, 255, .08); font-size: 12px; color: var(--tx2); }
+.cq-st .r { display: flex; justify-content: space-between; margin-bottom: 4px; }
+.cq-st .v { color: var(--tx); }
+.cq-pause { display: none; margin: 8px 12px 0; padding: 7px 10px; border-radius: 8px; font-size: 12px; color: #f0a0a0; border: 1px solid rgba(224, 85, 85, .5); background: rgba(224, 85, 85, .1); }
+.cq-pause.show { display: block; }
+.cq-resume { margin-left: 8px; padding: 1px 10px; border-radius: 10px; border: 1px solid var(--gold); background: rgba(251, 176, 52, .16); color: var(--gold); font-size: 12px; font-weight: bold; }
+.cq-resume:hover { background: rgba(251, 176, 52, .3); }
+.cq-list { flex: 1; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; }
+.cq-empty { padding: 24px 0; text-align: center; font-size: 12px; line-height: 1.8; color: #a09a95; }
+.tk { padding: 7px 9px 8px 11px; border-radius: 9px; background: #1b1512; border: 1px solid rgba(255, 255, 255, .13); }
+.tk.making { border-color: rgba(251, 176, 52, .55); }
+.tk.blocked { border-color: rgba(224, 85, 85, .6); background: rgba(224, 85, 85, .07); }
+.tk-top { display: flex; align-items: center; gap: 8px; }
+.tk-ico { flex-shrink: 0; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 12px; font-weight: bold; color: var(--gold); background: rgba(0, 0, 0, .45); }
+.tk-name { font-size: 13px; font-weight: bold; }
+.tk-cnt { font-size: 11px; color: #a09a95; }
+.tk-x { margin-left: auto; padding: 0 5px; border: none; background: none; color: #a09a95; font-size: 16px; line-height: 1; border-radius: 4px; }
+.tk-x:hover { color: #ff8f8f; background: rgba(224, 85, 85, .12); }
+.tk-stt { margin-top: 3px; font-size: 11px; color: #a09a95; }
+.tk.making .tk-stt { color: var(--gold); }
+.tk.blocked .tk-stt { color: #f0a0a0; }
+.tk-bar { display: none; height: 4px; margin-top: 6px; border-radius: 2px; overflow: hidden; background: rgba(0, 0, 0, .5); }
+.tk.making .tk-bar { display: block; }
+.tk-bar i { display: block; height: 100%; background: var(--gold); }
+.tk-confirm { display: none; margin-top: 6px; padding: 5px 8px; border-radius: 6px; font-size: 12px; color: #fff; background: rgba(224, 85, 85, .3); border: 1px solid rgba(224, 85, 85, .7); }
+.tk.confirm .tk-confirm { display: block; }
+.cq-foot { padding: 8px 12px 10px; border-top: 1px solid rgba(255, 255, 255, .08); font-size: 11px; color: #a09a95; }
+.pop { position: absolute; left: 50%; top: 10px; z-index: 9; display: none; max-width: 460px; padding: 7px 14px; border-radius: 8px; transform: translateX(-50%);
+    background: rgba(16, 16, 18, .94); border: 1px solid rgba(251, 176, 52, .45); color: #ffe6a8; font-size: 13px; font-weight: bold; text-align: center; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); pointer-events: none; }
+.pop.show { display: block; }
+.pop.bad { border-color: rgba(224, 85, 85, .6); color: #f3c9c9; }
+</style>
+</head>
+<body>
+<header class="proto-banner">
+    <h1>烹饪队列原型 · 「入队不搬食材、原地记账、轮到再取」</h1>
+    <p><b>这份原型回答一个问题：</b>这套记账规则跑起来对不对——只有一份食材时能不能多加、取消怎么返还、记账的食材被拿走或燃料烧完、背包满了会怎样。左边按按钮驱动，右边看界面示意。</p>
+    <p><b>界面只是示意：</b>沿用官方烹饪页的布局和暖色调，队列面板照制作队列的样式，放在屏幕左侧，不挡菜谱书。<b>数据全假</b>，这是抛弃型原型，不是产品代码。</p>
+    <p><b>菜谱行怎么放下「排队」：</b>菜谱书这一列官方只有 290 像素，行尾并排「填装」「排队」会把菜名和食材挤掉。已采用的方案是把这一列加宽到 390 像素（界面画布恒定 1536 宽，放得下）。屏幕下方中间的切换条可以比较三种布局，后面是留给菜名和食材的文字区宽度。左右方向键也能切。</p>
+</header>
+<main class="wrap">
+    <section class="drive" aria-label="驱动台">
+        <div class="card">
+            <h2>当前状态</h2>
+            <dl class="kv">
+                <dt>灶台</dt><dd id="dStove"></dd>
+                <dt>台面上</dt><dd id="dBench"></dd>
+                <dt>燃料</dt><dd id="dFuel"></dd>
+                <dt>整队暂停</dt><dd id="dPause"></dd>
+                <dt>背包</dt><dd id="dBag"></dd>
+            </dl>
+            <div class="last" id="dLast"></div>
+        </div>
+        <div class="card">
+            <h2>食材</h2>
+            <p class="sc-desc">带「账」的是已经被队列记账的，但东西还在原处。点「拿走」模拟被家人吃掉或你手动用掉。</p>
+            <div class="items" id="dItems"></div>
+            <div class="btns" style="margin-top:10px">
+                <button class="btn" data-act="restock">补货：一条鱼</button>
+                <button class="btn" data-act="reset">重置</button>
+            </div>
+        </div>
+        <div class="card">
+            <h2>自由操作</h2>
+            <div class="btns">
+                <button class="btn" data-act="tick">时间推进（下一个事件）</button>
+                <button class="btn" data-act="enq" data-r="fish">排队 香煎鱼</button>
+                <button class="btn" data-act="enq" data-r="soup">排队 蔬菜汤</button>
+                <button class="btn" data-act="enq" data-r="beef">排队 炖牛肉</button>
+                <button class="btn" data-act="enq" data-r="mixpot">排队 大杂烩</button>
+                <button class="btn" data-act="fuelOut">燃料烧完</button>
+                <button class="btn" data-act="fuelAdd">加燃料</button>
+                <button class="btn" data-act="fillBag">把背包装满</button>
+                <button class="btn" data-act="freeBag">腾出背包</button>
+                <button class="btn" data-act="manualStop">在官方界面点「停止」</button>
+                <button class="btn" data-act="resume">关掉烹饪界面（队列恢复）</button>
+                <button class="btn" data-act="benchPut">手动往台面放个萝卜</button>
+                <button class="btn" data-act="benchClear">清空台面</button>
+            </div>
+        </div>
+        <div class="card">
+            <h2>按场景走一遍</h2>
+            <div class="tabs" id="scTabs"></div>
+            <p class="sc-desc" id="scDesc"></p>
+            <div class="steps" id="scSteps"></div>
+        </div>
+        <div class="card">
+            <h2>操作记录</h2>
+            <ol class="trail" id="dTrail"></ol>
+        </div>
+    </section>
+    <section class="preview" aria-label="界面示意">
+        <p class="pv-head">界面示意：官方烹饪页 + 队列注入（「排队」按钮、标题行「队列」胶囊、左侧队列面板）</p>
+        <div class="cooking-system">
+            <div class="gp left">
+                <div class="gp-title">角色背包</div>
+                <div class="bag-tabs"><span class="bag-tab on">背包</span><span class="bag-tab">冰箱</span><span class="bag-tab">柜子</span></div>
+                <div class="box"><div class="box-t">背包</div><div class="slots" id="pvBag"></div></div>
+                <div class="box"><div class="box-t">冰箱</div><div class="slots" id="pvFridge"></div></div>
+                <div class="box"><div class="box-t">柜子</div><div class="slots" id="pvCab"></div></div>
+                <div class="box"><div class="box-t">成品（队长背包）</div><div class="slots" id="pvProd"></div></div>
+            </div>
+            <div class="gp mid">
+                <div class="gp-title">烹饪操作台</div>
+                <div class="cap"><span>食材</span><span id="pvCap"></span></div>
+                <div class="bar"><i id="pvCapBar"></i></div>
+                <div class="pot" id="pvPot"></div>
+                <div class="fuel-row">
+                    <div class="fuel-slot"><i id="pvBurn"></i><b id="pvBurnTxt">柴火</b></div>
+                    <div class="fuel-slot q">列队</div>
+                    <div class="fuel-slot q">列队</div>
+                </div>
+            </div>
+            <div class="gp right">
+                <div class="gp-title"><span>菜谱书</span><span class="rc">4</span><button class="cq-capsule" id="cqCapsule">队列 <span class="cq-badge zero" id="cqBadge">0</span></button></div>
+                <div class="recipe-list" id="pvRecipes"></div>
+                <div class="bottom-controls">
+                    <div class="pot-sec-title">这一锅</div>
+                    <div class="prediction-list" id="pvPotList"></div>
+                    <div class="warning-box" id="pvWarn"></div>
+                    <div class="action-buttons">
+                        <button class="cook-btn" id="cookBtn" disabled title="官方按钮，原型里不模拟">开始烹饪</button>
+                        <button class="cook-btn stop-btn" id="stopBtn" style="display:none" title="官方「停止」：停掉正在做的这一锅">停止</button>
+                    </div>
+                    <div class="progress-container"><div class="progress-bar" id="pvProg"></div></div>
+                </div>
+            </div>
+            <div class="cq-panel open" id="cqPanel">
+                <div class="cq-ph">烹饪队列 <span class="cq-badge zero" id="cqPBadge">0</span><button class="cq-x" id="cqClose" title="收起（队列继续后台执行）" aria-label="收起队列面板">×</button></div>
+                <div class="cq-st"><div class="r"><span id="cqStoveName">柴火灶 · 燃料</span><span class="v" id="cqFuelTxt"></span></div><div class="bar"><i id="cqFuelBar"></i></div><div class="r"><span id="cqCookTxt"></span></div></div>
+                <div class="cq-pause" id="cqPause"><span id="cqPauseTxt"></span><button class="cq-resume" id="cqResume" style="display:none">继续</button></div>
+                <div class="cq-list" id="cqList"></div>
+                <div class="cq-foot" id="cqFoot"></div>
+            </div>
+            <div class="pop" id="pop" role="status" aria-atomic="true"></div>
+        </div>
+    </section>
+</main>
+<div class="pv-switch" role="group" aria-label="原型布局切换">
+    <button id="pvPrev" type="button" aria-label="上一个布局">&lsaquo;</button>
+    <span id="pvLabel"></span>
+    <button id="pvNext" type="button" aria-label="下一个布局">&rsaquo;</button>
+</div>
+<script>
+var CookQueue = (function () {
+    var KIND = { '鱼': ['肉类'], '牛肉': ['肉类'], '白菜': ['蔬菜'], '萝卜': ['蔬菜'], '盐': [] };
+    var RECIPES = [
+        { id: 'fish', name: '香煎鱼', cost: '鱼 · 盐', need: [{ kind: 'item', key: '鱼' }, { kind: 'item', key: '盐' }] },
+        { id: 'beef', name: '炖牛肉', cost: '牛肉 · 盐', need: [{ kind: 'item', key: '牛肉' }, { kind: 'item', key: '盐' }] },
+        { id: 'soup', name: '蔬菜汤', cost: '任意蔬菜 · 盐', need: [{ kind: 'tag', key: '蔬菜' }, { kind: 'item', key: '盐' }] },
+        { id: 'mixpot', name: '大杂烩', cost: '任意肉类 · 任意蔬菜', need: [{ kind: 'tag', key: '肉类' }, { kind: 'tag', key: '蔬菜' }] }
+    ];
+    var seq = 0;
+    function mk(name, box, fresh) { return { id: 'i' + (++seq), name: name, box: box, fresh: fresh, tags: KIND[name] || [] }; }
+    function recipeOf(id) { for (var i = 0; i < RECIPES.length; i++) if (RECIPES[i].id === id) return RECIPES[i]; return null; }
+    function create(pool, opt) {
+        opt = opt || {};
+        seq = 0;
+        return {
+            pool: pool, bench: [], bag: [], bagFree: opt.bagFree == null ? 4 : opt.bagFree,
+            fuel: opt.fuel == null ? 100 : opt.fuel,
+            phase: 'idle', progress: 0, cooking: null, tasks: [], nextId: 1, pause: ''
+        };
+    }
+    function reserved(s, skip) {
+        var m = {};
+        s.tasks.forEach(function (t) {
+            if (t === skip) return;
+            t.groups.forEach(function (g) { g.forEach(function (id) { m[id] = t; }); });
+        });
+        return m;
+    }
+    function find(s, id) { for (var i = 0; i < s.pool.length; i++) if (s.pool[i].id === id) return s.pool[i]; return null; }
+    function fits(it, n) { return n.kind === 'item' ? it.name === n.key : it.tags.indexOf(n.key) >= 0; }
+    function names(s, ids) { return ids.map(function (id) { var it = find(s, id); return it ? it.name + '（' + it.box + '）' : '？'; }); }
+    function pick(s, need, taken, skip) {
+        var res = reserved(s, skip), ids = [], missing = [];
+        need.forEach(function (n) {
+            var best = null;
+            s.pool.forEach(function (it) {
+                if (res[it.id] || taken[it.id] || !fits(it, n)) return;
+                if (!best || it.fresh < best.fresh) best = it;
+            });
+            if (best) { taken[best.id] = 1; ids.push(best.id); } else missing.push(n.key);
+        });
+        return { ids: ids, missing: missing };
+    }
+    function assignAll(s, t) {
+        var taken = {}, groups = [];
+        for (var i = 0; i < t.left; i++) {
+            var p = pick(s, recipeOf(t.recipe).need, taken, t);
+            if (p.missing.length) return { missing: p.missing };
+            groups.push(p.ids);
+        }
+        return { groups: groups };
+    }
+    function canFill(s, r) {
+        var taken = {}, ok = true;
+        r.need.forEach(function (n) {
+            var best = null;
+            s.pool.forEach(function (it) { if (taken[it.id] || !fits(it, n)) return; if (!best || it.fresh < best.fresh) best = it; });
+            if (best) taken[best.id] = 1; else ok = false;
+        });
+        return ok;
+    }
+    function enqueue(s, recipeId) {
+        var r = recipeOf(recipeId), t = null;
+        if (!r) return { ok: false, msg: '没有这个菜谱' };
+        var p = pick(s, r.need, {});
+        if (p.missing.length) return { ok: false, msg: '食材不足，无法加入（缺：' + p.missing.join('、') + '）' };
+        s.tasks.forEach(function (x) { if (!t && x.recipe === r.id && x.status === 'queued') t = x; });
+        var nth;
+        if (t) { t.groups.push(p.ids); t.left++; t.total++; nth = t.total; }
+        else { t = { id: s.nextId++, recipe: r.id, name: r.name, left: 1, total: 1, status: 'queued', reason: '', groups: [p.ids] }; s.tasks.push(t); nth = 1; }
+        return { ok: true, msg: '入队：' + r.name + ' 第 ' + nth + ' 份。记账 ' + names(s, p.ids).join('、') + '，食材原地不动。' };
+    }
+    function tick(s) {
+        if (s.phase === 'cooking') {
+            if (s.fuel <= 0) { s.pause = '燃料不足'; return { ok: true, msg: '燃料不足，这一锅暂停（暂停期间不烧燃料）。' }; }
+            var back = s.pause === '燃料不足';
+            s.pause = '';
+            s.fuel = Math.max(0, s.fuel - 20); s.progress = 100;
+            var used = s.bench.map(function (b) { return b.name; });
+            s.bench = [{ name: s.cooking.name, ours: true, product: true }];
+            s.phase = 'done';
+            return { ok: true, msg: (back ? '燃料恢复，继续烹饪。' : '') + '出锅：' + used.join('、') + ' 被消耗，' + s.cooking.name + ' 落在台面上，等领取。' };
+        }
+        if (s.phase === 'done') {
+            if (s.bagFree <= 0) { s.pause = '背包已满'; return { ok: true, msg: '背包放不下：成品留在台面，不掉地上，队列暂停。' }; }
+            return collect(s);
+        }
+        if (s.pause === '手动停止') return { ok: true, msg: '队列暂停中（你手动停了这一锅）。点面板上的「继续」，或关掉烹饪界面。' };
+        var said = '', own = s.bench.filter(function (b) { return b.ours; });
+        if (own.length) {
+            own.forEach(function (b) { s.pool.push(mk(b.name, '背包', 1)); });
+            s.bench = s.bench.filter(function (b) { return !b.ours; });
+            said += '留在台面的 ' + own.map(function (b) { return b.name; }).join('、') + ' 退回背包。';
+        }
+        said += recover(s);
+        if (s.bench.length) { s.pause = '台面有物品'; return { ok: true, msg: said + '台面上有手动放的东西，队列不动它，先等清空。' }; }
+        if (s.pause === '台面有物品') { s.pause = ''; said += '台面清空了，队列继续。'; }
+        var any = s.tasks.some(function (x) { return x.status === 'queued'; });
+        if (any && s.fuel <= 0) { s.pause = '燃料不足'; return { ok: true, msg: said + '燃料不足：队列暂停，加了燃料自动继续。' }; }
+        if (s.pause) { said += s.pause + '已解除，队列继续。'; s.pause = ''; }
+        var more = '';
+        for (var i = 0; i < s.tasks.length; i++) {
+            var t = s.tasks[i];
+            if (t.status !== 'queued') continue;
+            if (!t.groups.length || t.groups[0].some(function (id) { return !find(s, id); })) {
+                var a = assignAll(s, t);
+                if (a.missing) { t.status = 'blocked'; t.reason = '食材不足（缺：' + a.missing.join('、') + '）'; more += t.name + ' 记账的食材被拿走了，也补不到：标红挂起。'; continue; }
+                t.groups = a.groups;
+                more += t.name + ' 记账的食材被拿走了，自动改用 ' + names(s, a.groups[0]).join('、') + '。';
+            }
+            var boxes = {};
+            t.groups[0].forEach(function (id) { var it = find(s, id); boxes[it.box] = 1; s.pool.splice(s.pool.indexOf(it), 1); s.bench.push({ id: id, name: it.name, ours: true, product: false }); });
+            t.status = 'cooking'; s.cooking = t; s.phase = 'cooking'; s.progress = 0;
+            return { ok: true, msg: said + more + '开始第 ' + (t.total - t.left + 1) + ' 份：食材从' + Object.keys(boxes).join('、') + '搬上灶台，开火。' };
+        }
+        s.pause = '';
+        var blk = s.tasks.filter(function (x) { return x.status === 'blocked'; });
+        return { ok: true, msg: said + more + (blk.length ? '有 ' + blk.length + ' 份挂着：' + blk[0].reason + '。其它能做的继续，补货后自动恢复，也可以取消。' : '队列是空的，灶台空闲。') };
+    }
+    function collect(s) {
+        var t = s.cooking, dish = s.bench[0].name;
+        s.bench = []; s.bag.push(dish); s.bagFree--;
+        t.groups.shift(); t.left--;
+        s.cooking = null; s.phase = 'idle';
+        var back = s.pause === '背包已满';
+        s.pause = '';
+        if (t.left <= 0) { s.tasks.splice(s.tasks.indexOf(t), 1); return { ok: true, msg: (back ? '背包腾出了。' : '') + '领取：' + dish + ' 进背包。这份菜全部做完，任务完成。' }; }
+        t.status = 'queued';
+        return { ok: true, msg: (back ? '背包腾出了。' : '') + '领取：' + dish + ' 进背包，接着做下一份。' };
+    }
+    function recover(s) {
+        var said = '';
+        s.tasks.forEach(function (t) {
+            if (t.status !== 'blocked') return;
+            var a = assignAll(s, t);
+            if (a.missing) return;
+            t.groups = a.groups; t.status = 'queued'; t.reason = '';
+            said += '补到食材了：' + t.name + ' 恢复排队。';
+        });
+        return said;
+    }
+    function cancel(s, taskId, confirmed) {
+        var t = null;
+        s.tasks.forEach(function (x) { if (x.id === taskId) t = x; });
+        if (!t) return { ok: false, msg: '任务不存在' };
+        if (s.phase === 'done' && s.cooking === t) return { ok: false, msg: '这一份刚出锅，先领取。' };
+        if (t.status !== 'cooking') {
+            s.tasks.splice(s.tasks.indexOf(t), 1);
+            return { ok: true, msg: '已取消：' + t.name + '。记账划掉，食材一直没动过。' };
+        }
+        if (!confirmed) return { ok: false, confirm: t.id, msg: '这一份正在做：再点一次确认停火（已烧的燃料不退）。' };
+        var back = [];
+        s.bench = s.bench.filter(function (b) { if (b.ours) { back.push(b.name); return false; } return true; });
+        back.forEach(function (n) { s.pool.push(mk(n, '背包', 1)); });
+        s.phase = 'idle'; s.progress = 0; s.cooking = null;
+        s.tasks.splice(s.tasks.indexOf(t), 1);
+        return { ok: true, msg: '已停火：' + back.join('、') + ' 退回背包，已烧的燃料不退。' + (t.left > 1 ? '后面没做的份一起取消。' : '') };
+    }
+    function manualStop(s) {
+        if (s.phase !== 'cooking') return { ok: false, msg: '现在没有在烹饪。' };
+        var t = s.cooking, back = [];
+        s.bench = s.bench.filter(function (b) { if (b.ours) { back.push(b.name); return false; } return true; });
+        back.forEach(function (n) { s.pool.push(mk(n, '背包', 1)); });
+        s.phase = 'idle'; s.progress = 0; s.cooking = null;
+        t.groups.shift(); t.left--;
+        if (t.left <= 0) s.tasks.splice(s.tasks.indexOf(t), 1); else t.status = 'queued';
+        s.pause = '手动停止';
+        return { ok: true, msg: '你在官方界面点了「停止」：这一份取消，' + back.join('、') + ' 退回背包。队列先暂停，点「继续」或关掉烹饪界面后接着做。' };
+    }
+    function take(s, id) {
+        var it = find(s, id);
+        if (it) { s.pool.splice(s.pool.indexOf(it), 1); return { ok: true, msg: it.name + '（在' + it.box + '）被别处拿走了。' }; }
+        for (var i = 0; i < s.bench.length; i++) {
+            if (s.bench[i].id !== id) continue;
+            var b = s.bench.splice(i, 1)[0];
+            if (s.phase === 'cooking' && b.ours) { s.phase = 'idle'; s.progress = 0; s.cooking.status = 'blocked'; s.cooking.reason = '烹饪被打断：食材被取走'; s.cooking = null; return { ok: true, msg: '烹饪中台面上的' + b.name + '被取走，官方自动停火。' }; }
+            return { ok: true, msg: '台面上的' + b.name + '被拿走了。' };
+        }
+        return { ok: false, msg: '这样食材已经不在了' };
+    }
+    return {
+        RECIPES: RECIPES, mk: mk, create: create, reserved: reserved, find: find, fits: fits, canFill: canFill,
+        enqueue: enqueue, tick: tick, cancel: cancel, take: take, manualStop: manualStop,
+        resume: function (s) { if (s.pause !== '手动停止') return { ok: false, msg: '队列现在没有因为手动停止而暂停。' }; s.pause = ''; return { ok: true, msg: '队列继续。' }; },
+        putItem: function (s, name, box) { s.pool.push(mk(name, box || '冰箱', 3)); return { ok: true, msg: '补货：' + name + ' 放进了' + (box || '冰箱') + '。' }; },
+        fuelOut: function (s) { s.fuel = 0; return { ok: true, msg: '燃料烧完了。' }; },
+        fuelAdd: function (s) { s.fuel = 100; return { ok: true, msg: '加满了燃料。' }; },
+        fillBag: function (s) { s.bagFree = 0; return { ok: true, msg: '背包被别的东西塞满了。' }; },
+        freeBag: function (s) { s.bagFree = 4; return { ok: true, msg: '背包腾出了 4 格。' }; },
+        benchPut: function (s) { s.bench.push({ id: 'x' + (++seq), name: '萝卜', ours: false, product: false }); return { ok: true, msg: '你手动往台面上放了一个萝卜。' }; },
+        benchClear: function (s) { s.bench = s.bench.filter(function (b) { return b.ours; }); if (s.pause === '台面有物品') s.pause = ''; return { ok: true, msg: '台面清空了。' }; }
+    };
+})();
+
+var M = CookQueue, S, trail = [], last = '', lastBad = false, confirmId = 0, sc = { i: 0, k: 0 }, popTimer = 0;
+function $(id) { return document.getElementById(id); }
+function basePool() { return [M.mk('盐', '背包', 9), M.mk('盐', '背包', 9), M.mk('鱼', '冰箱', 2), M.mk('鱼', '冰箱', 5), M.mk('牛肉', '冰箱', 3), M.mk('白菜', '冰箱', 4), M.mk('萝卜', '冰箱', 1), M.mk('盐', '柜子', 9)]; }
+var firstTask = function () { return S.tasks[0] ? S.tasks[0].id : 0; };
+var SCEN = [
+    { title: '只有一份食材', setup: function (s) { s.pool = [M.mk('盐', '背包', 9), M.mk('盐', '背包', 9), M.mk('鱼', '冰箱', 2)]; },
+      desc: '冰箱里只有一条鱼。第一份入队时鱼被记账；之后不管它在冰箱里排队还是已经下锅，第二份都加不进来。',
+      steps: [['菜谱书点「香煎鱼 · 排队」', function () { return M.enqueue(S, 'fish'); }], ['再点一次「排队」', function () { return M.enqueue(S, 'fish'); }],
+              ['时间推进：上锅开火', function () { return M.tick(S); }], ['鱼在锅里，再点「排队」', function () { return M.enqueue(S, 'fish'); }],
+              ['时间推进：出锅', function () { return M.tick(S); }], ['时间推进：领取', function () { return M.tick(S); }], ['鱼已被消耗，再点「排队」', function () { return M.enqueue(S, 'fish'); }]] },
+    { title: '取消还没上锅的', setup: null,
+      desc: '排了两份还没开火，直接取消。只划账，不搬东西：鱼和盐还在原来的位置。',
+      steps: [['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }], ['再排队一次（并成 2 份）', function () { return M.enqueue(S, 'fish'); }],
+              ['在队列面板点取消', function () { return M.cancel(S, firstTask(), true); }], ['时间推进（灶台空闲）', function () { return M.tick(S); }]] },
+    { title: '取消正在做的', setup: null,
+      desc: '正在做的那一份要点两次才能取消。停火后台面上的食材退回背包，已经烧掉的燃料不退。',
+      steps: [['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }], ['时间推进：上锅开火', function () { return M.tick(S); }],
+              ['点取消（第一次，要求确认）', function () { return M.cancel(S, firstTask(), false); }], ['再点一次确认停火', function () { return M.cancel(S, firstTask(), true); }],
+              ['时间推进（灶台空闲）', function () { return M.tick(S); }]] },
+    { title: '被拿走后改用别的', setup: function (s) { s.pool = [M.mk('鱼', '冰箱', 2), M.mk('牛肉', '冰箱', 3), M.mk('萝卜', '冰箱', 4)]; },
+      desc: '标签菜谱「大杂烩」要任意肉类和任意蔬菜，记了那条快坏的鱼。鱼被吃掉后，轮到它时自动改用牛肉。',
+      steps: [['排队 大杂烩', function () { return M.enqueue(S, 'mixpot'); }], ['把记了账的那条鱼拿走', function () { return M.take(S, S.pool[0].id); }],
+              ['时间推进：改用牛肉上锅', function () { return M.tick(S); }]] },
+    { title: '补不到就挂起', setup: function (s) { s.pool = [M.mk('盐', '背包', 9), M.mk('鱼', '冰箱', 2)]; },
+      desc: '固定菜谱「香煎鱼」只能用鱼。鱼被吃掉又没有别的鱼，这一份标红挂起；补货后自动恢复。',
+      steps: [['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }], ['把那条鱼拿走', function () { return M.take(S, S.pool[1].id); }],
+              ['时间推进：挂起', function () { return M.tick(S); }], ['时间推进（仍挂着）', function () { return M.tick(S); }],
+              ['补一条鱼', function () { return M.putItem(S, '鱼'); }], ['时间推进：恢复并上锅', function () { return M.tick(S); }]] },
+    { title: '燃料烧完', setup: null,
+      desc: '燃料烧完时队列暂停，不自动加燃料；你加了燃料，它自己继续。',
+      steps: [['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }], ['再排队一次', function () { return M.enqueue(S, 'fish'); }],
+              ['时间推进：上锅开火', function () { return M.tick(S); }], ['燃料烧完', function () { return M.fuelOut(S); }],
+              ['时间推进：暂停', function () { return M.tick(S); }], ['时间推进（还烧着，不动）', function () { return M.tick(S); }],
+              ['加燃料', function () { return M.fuelAdd(S); }], ['时间推进：继续并出锅', function () { return M.tick(S); }]] },
+    { title: '背包满了不掉地', setup: null,
+      desc: '出锅时背包放不下：成品留在台面上，队列暂停，不掉在地上；腾出背包后自动领取。',
+      steps: [['把背包装满', function () { return M.fillBag(S); }], ['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }],
+              ['时间推进：上锅开火', function () { return M.tick(S); }], ['时间推进：出锅', function () { return M.tick(S); }],
+              ['时间推进：领不了，暂停', function () { return M.tick(S); }], ['腾出背包', function () { return M.freeBag(S); }],
+              ['时间推进：自动领取', function () { return M.tick(S); }]] },
+    { title: '台面有手动放的料', setup: null,
+      desc: '你手动往台面放了东西，队列不碰它，等你自己清空。',
+      steps: [['手动往台面放个萝卜', function () { return M.benchPut(S); }], ['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }],
+              ['时间推进：等待', function () { return M.tick(S); }], ['清空台面', function () { return M.benchClear(S); }],
+              ['时间推进：上锅', function () { return M.tick(S); }]] },
+    { title: '两种菜谱抢食材', setup: function (s) { s.pool = [M.mk('牛肉', '冰箱', 3), M.mk('白菜', '冰箱', 4), M.mk('盐', '背包', 9)]; },
+      desc: '只有一块牛肉。固定菜谱「炖牛肉」先记了账，标签菜谱「大杂烩」要任意肉类，就选不到它了。',
+      steps: [['排队 炖牛肉', function () { return M.enqueue(S, 'beef'); }], ['排队 大杂烩', function () { return M.enqueue(S, 'mixpot'); }]] },
+    { title: '你手动停掉这一锅', setup: null,
+      desc: '你在官方界面点了「停止」。这一份取消、食材退回背包；队列暂停，不再和你抢灶台。点「继续」或关掉烹饪界面后恢复。',
+      steps: [['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }], ['再排队一次', function () { return M.enqueue(S, 'fish'); }],
+              ['时间推进：上锅开火', function () { return M.tick(S); }], ['在官方界面点「停止」', function () { return M.manualStop(S); }],
+              ['时间推进（暂停中，不动）', function () { return M.tick(S); }], ['点面板上的「继续」', function () { return M.resume(S); }],
+              ['时间推进：下一份上锅', function () { return M.tick(S); }]] },
+    { title: '烹饪中食材被取走', setup: null,
+      desc: '烹饪中有人从台面拿走了一条鱼。官方自动停火；剩下的食材退回背包，这一份重新选料后自动重做。',
+      steps: [['排队 香煎鱼', function () { return M.enqueue(S, 'fish'); }], ['时间推进：上锅开火', function () { return M.tick(S); }],
+              ['把台面上的鱼拿走', function () { return M.take(S, S.bench[0].id); }], ['时间推进：退料、重选、重做', function () { return M.tick(S); }]] }
+];
+function reset(setup) {
+    S = M.create(basePool());
+    if (setup) setup(S);
+    trail = []; last = ''; lastBad = false; confirmId = 0;
+}
+function run(r) {
+    confirmId = r.confirm || 0;
+    lastBad = !r.ok;
+    last = r.msg;
+    trail.unshift(r.msg);
+    if (trail.length > 12) trail.length = 12;
+    var pop = $('pop');
+    pop.textContent = r.msg; pop.className = 'pop show' + (r.ok ? '' : ' bad');
+    clearTimeout(popTimer);
+    popTimer = setTimeout(function () { pop.className = 'pop'; }, 2600);
+    render();
+}
+function slots(el, items, res) {
+    el.innerHTML = '';
+    items.forEach(function (it) {
+        var d = document.createElement('div');
+        d.className = 'slot' + (res && res[it.id] ? ' res' : '') + (it.product ? ' prod' : '');
+        d.textContent = it.name.slice(0, 1);
+        d.title = it.name + (res && res[it.id] ? '：已被队列记账，东西没动' : '');
+        el.appendChild(d);
+    });
+    if (!items.length) { var g = document.createElement('div'); g.className = 'slot ghost'; g.textContent = '空'; el.appendChild(g); }
+}
+function byBox(name) { return S.pool.filter(function (it) { return it.box === name; }); }
+function statusText(t) {
+    if (t.status === 'cooking') return '烹饪中 ' + Math.round(S.progress) + '%';
+    if (t.status === 'blocked') return '已挂起 · ' + t.reason;
+    return '排队中 · 记账 ' + namesOf(t).join('、');
+}
+function namesOf(t) { return t.groups.length ? t.groups[0].map(function (id) { var it = M.find(S, id); return it ? it.name : '？'; }) : []; }
+function render() {
+    var res = M.reserved(S), n = S.tasks.length;
+    renderRecipes();
+    $('dStove').textContent = S.phase === 'idle' ? '空闲' : S.phase === 'cooking' ? '烹饪中 ' + Math.round(S.progress) + '%' : '成品待领取';
+    $('dBench').textContent = S.bench.length ? S.bench.map(function (b) { return b.name + (b.product ? '（成品）' : ''); }).join('、') : '空';
+    $('dFuel').textContent = '柴火 剩余 ' + S.fuel + '%';
+    $('dPause').textContent = S.pause ? (S.pause === '手动停止' ? '手动停止（点「继续」或关掉烹饪界面恢复）' : S.pause) : '无';
+    $('dBag').textContent = '成品 ' + S.bag.length + ' 件，空位 ' + S.bagFree;
+    $('dLast').textContent = last || '还没有操作。从下面选一个场景，或直接用自由操作。';
+    $('dLast').className = 'last' + (lastBad ? ' bad' : '');
+    var box = $('dItems'); box.innerHTML = '';
+    S.pool.concat(S.bench).forEach(function (it) {
+        var row = document.createElement('div');
+        row.className = 'item' + (res[it.id] ? ' res' : '') + (S.bench.indexOf(it) >= 0 ? ' bench' : '');
+        var where = S.bench.indexOf(it) >= 0 ? '灶台台面上' : it.box + '，鲜度 ' + it.fresh + ' 天';
+        row.innerHTML = '<span class="nm">' + it.name + '</span><span class="meta">' + where + '</span><span class="own">' + (res[it.id] ? '账 → ' + res[it.id].name : '') + '</span>';
+        var b = document.createElement('button'); b.textContent = '拿走';
+        b.onclick = function () { run(M.take(S, it.id)); };
+        row.appendChild(b); box.appendChild(row);
+    });
+    if (!S.pool.length && !S.bench.length) box.innerHTML = '<div class="item"><span class="meta">没有任何食材了</span></div>';
+    slots($('pvBag'), byBox('背包'), res); slots($('pvFridge'), byBox('冰箱'), res); slots($('pvCab'), byBox('柜子'), res);
+    slots($('pvProd'), S.bag.map(function (n) { return { id: n, name: n, product: true }; }));
+    $('pvCap').textContent = S.bench.filter(function (b) { return !b.product; }).length + ' / 5';
+    $('pvCapBar').style.width = (S.bench.filter(function (b) { return !b.product; }).length / 5 * 100) + '%';
+    slots($('pvPot'), S.bench);
+    $('pvBurn').style.height = S.fuel + '%';
+    $('pvBurnTxt').textContent = S.fuel ? '柴火 ' + S.fuel + '%' : '空';
+    $('pvPotList').innerHTML = S.phase === 'idle' ? '<div class="prediction-empty">等待食材投入...</div>' : '<div>' + (S.phase === 'done' ? '成品待领取：' : '正在做：') + S.cooking.name + '</div>';
+    $('pvWarn').textContent = '';
+    $('pvProg').style.width = (S.phase === 'cooking' ? S.progress : 0) + '%';
+    $('cqBadge').textContent = n; $('cqBadge').className = 'cq-badge' + (n ? '' : ' zero');
+    $('cqPBadge').textContent = n; $('cqPBadge').className = 'cq-badge' + (n ? '' : ' zero');
+    $('cqFuelBar').style.width = S.fuel + '%';
+    $('cqFuelTxt').textContent = S.fuel ? '剩余 ' + S.fuel + '%' : '已烧完';
+    $('cqCookTxt').textContent = S.phase === 'idle' ? '灶台空闲' : S.phase === 'done' ? '成品待领取：' + S.cooking.name : '正在做：' + S.cooking.name + ' ' + Math.round(S.progress) + '%';
+    $('cqPauseTxt').textContent = S.pause === '手动停止' ? '你手动停止了这一锅' : '队列已暂停：' + S.pause + '——解除后自动继续';
+    $('cqPause').className = 'cq-pause' + (S.pause ? ' show' : '');
+    $('cqResume').style.display = S.pause === '手动停止' ? '' : 'none';
+    $('cookBtn').style.display = S.phase === 'cooking' ? 'none' : '';
+    $('stopBtn').style.display = S.phase === 'cooking' ? 'block' : 'none';
+    var list = $('cqList');
+    if (!n) list.innerHTML = '<div class="cq-empty">队列为空<br>在菜谱书点「排队」，关掉界面也会继续做</div>';
+    else {
+        var order = S.tasks.slice().sort(function (a, b) { return (a.status === 'cooking' ? 0 : a.status === 'blocked' ? 1 : 2) - (b.status === 'cooking' ? 0 : b.status === 'blocked' ? 1 : 2); });
+        list.innerHTML = order.map(function (t) {
+            var cls = t.status === 'cooking' ? ' making' : t.status === 'blocked' ? ' blocked' : '';
+            return '<div class="tk' + cls + (confirmId === t.id ? ' confirm' : '') + '"><div class="tk-top"><span class="tk-ico">' + t.name.slice(0, 1) + '</span><span class="tk-name">' + t.name + '</span><span class="tk-cnt">第 ' + (t.total - t.left + (t.status === 'cooking' ? 1 : 1)) + ' / ' + t.total + ' 份</span>' +
+                '<button class="tk-x" data-id="' + t.id + '" title="取消" aria-label="取消' + t.name + '">×</button></div><div class="tk-stt">' + statusText(t) + '</div>' +
+                (t.status === 'cooking' ? '<div class="tk-bar"><i style="width:' + S.progress + '%"></i></div>' : '') +
+                (confirmId === t.id ? '<div class="tk-confirm">再点一次确认停火（已烧的燃料不退）</div>' : '') + '</div>';
+        }).join('');
+    }
+    var resN = Object.keys(res).filter(function (id) { return M.find(S, id); }).length;
+    $('cqFoot').textContent = resN ? '记账食材 ' + resN + ' 件，都还在原处，轮到才搬上灶台' : '没有在原处等着的记账食材';
+    $('scTabs').innerHTML = SCEN.map(function (x, i) { return '<button class="tab' + (i === sc.i ? ' on' : '') + '" data-i="' + i + '">' + (i + 1) + '. ' + x.title + '</button>'; }).join('');
+    $('scDesc').textContent = SCEN[sc.i].desc;
+    $('scSteps').innerHTML = SCEN[sc.i].steps.map(function (st, k) {
+        var cls = k < sc.k ? ' done' : k === sc.k ? ' now' : '';
+        return '<button class="step' + cls + '" data-k="' + k + '"' + (k === sc.k ? '' : ' disabled') + '>' + (k + 1) + '. ' + st[0] + '</button>';
+    }).join('');
+    $('dTrail').innerHTML = trail.map(function (m) { return '<li>' + m + '</li>'; }).join('');
+}
+var VARIANTS = [
+    { k: 'wide', name: '拉宽菜谱列 390（已采用）' },
+    { k: 'stack', name: '上下叠放' },
+    { k: 'icon', name: '图标按钮' }
+];
+var SVG_FILL = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v7M5 5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 9v3.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+var SVG_QUEUE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h9M2 8h9M2 12.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12.5 9.5v5M10 12h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+var vi = Math.max(0, VARIANTS.map(function (v) { return v.k; }).indexOf(new URLSearchParams(location.search).get('variant')));
+function renderRecipes() {
+    var k = VARIANTS[vi].k, tag = '<span class="st-fill">填装</span>', enq = '<button class="cq-enq plain" data-r="R">排队</button>';
+    document.querySelector('.gp.right').classList.toggle('wide', k === 'wide');
+    $('pvRecipes').innerHTML = M.RECIPES.map(function (r) {
+        var ok = M.canFill(S, r), right;
+        if (k === 'stack') right = '<div class="book-side">' + (ok ? tag : '') + '<button class="cq-enq plain mini" data-r="' + r.id + '">排队</button></div>';
+        else if (k === 'icon') right = '<div class="book-acts">' + (ok ? '<button class="cq-ico gold" type="button" title="填装" aria-label="填装">' + SVG_FILL + '</button>' : '') + '<button class="cq-ico" type="button" title="排队" aria-label="排队' + r.name + '" data-r="' + r.id + '">' + SVG_QUEUE + '</button></div>';
+        else right = (ok ? tag : '') + enq.replace('R', r.id);
+        return '<div class="book-item ' + (ok ? 'ready' : 'insuff') + '"><div class="book-ico">' + r.name.slice(0, 1) + '</div><div class="book-bd"><div class="book-nm">' + r.name + '</div><div class="book-cost">' + r.cost + '</div></div>' + right + '</div>';
+    }).join('');
+    var bd = $('pvRecipes').querySelector('.book-bd');
+    $('pvLabel').textContent = VARIANTS[vi].name + ' · 文字区 ' + Math.round(bd.getBoundingClientRect().width) + ' px（' + (vi + 1) + '/' + VARIANTS.length + '）';
+}
+function setVariant(i) {
+    vi = (i + VARIANTS.length) % VARIANTS.length;
+    history.replaceState(null, '', '?variant=' + VARIANTS[vi].k);
+    render();
+}
+$('pvPrev').onclick = function () { setVariant(vi - 1); };
+$('pvNext').onclick = function () { setVariant(vi + 1); };
+document.addEventListener('keydown', function (e) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    var t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    setVariant(vi + (e.key === 'ArrowRight' ? 1 : -1));
+});
+document.addEventListener('click', function (e) {
+    var el = e.target.closest('button');
+    if (!el || el.disabled) return;
+    var r, act = el.getAttribute('data-act');
+    if (el.classList.contains('cq-enq') || (el.classList.contains('cq-ico') && el.hasAttribute('data-r'))) r = M.enqueue(S, el.getAttribute('data-r'));
+    else if (el.classList.contains('tk-x')) r = M.cancel(S, parseInt(el.getAttribute('data-id'), 10), confirmId === parseInt(el.getAttribute('data-id'), 10));
+    else if (el.classList.contains('tab')) { sc = { i: parseInt(el.getAttribute('data-i'), 10), k: 0 }; reset(SCEN[sc.i].setup); render(); return; }
+    else if (el.classList.contains('step')) { r = SCEN[sc.i].steps[sc.k][1](); sc.k++; }
+    else if (el.id === 'cqCapsule') { panelOpen = !panelOpen; $('cqPanel').classList.toggle('open', panelOpen); return; }
+    else if (el.id === 'cqClose') { $('cqPanel').classList.remove('open'); return; }
+    else if (el.id === 'cqResume') r = M.resume(S);
+    else if (el.id === 'stopBtn') r = M.manualStop(S);
+    else if (act === 'enq') r = M.enqueue(S, el.getAttribute('data-r'));
+    else if (act === 'tick') r = M.tick(S);
+    else if (act === 'restock') r = M.putItem(S, '鱼');
+    else if (act === 'reset') { reset(SCEN[sc.i].setup); sc.k = 0; trail = []; last = '已重置。'; render(); return; }
+    else if (act) r = M[act](S);
+    if (r) run(r);
+});
+reset(SCEN[0].setup);
+render();
+</script>
+</body>
+</html>

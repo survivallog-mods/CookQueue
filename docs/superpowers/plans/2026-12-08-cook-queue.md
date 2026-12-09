@@ -1,0 +1,233 @@
+# CookQueue 烹饪队列 实现计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 烹饪界面的菜谱书可以「排队」，关界面后队列逐份驱动灶台，成品自动进背包；入队不搬食材只记账，燃料不足、停电、缺食材、背包满时挂起，恢复后自动继续。
+
+**Architecture:** 四层，全部是会话内存，不打 Harmony 补丁。`IngredientPicker` 按官方口径选料并记账（不搬东西）；`StoveOps` 把官方接口包成几个动作（搬运、校验、开火、停止、领取、退回）；`StoveRunner` 是帧轮询的串行状态机，每个灶台一条队列；`CookQueueUi` 往官方烹饪页注入「排队」按钮、队列面板，并把菜谱列加宽到 390 像素。
+
+**Tech Stack:** BepInEx IL2CPP（net6.0）+ Il2CppInterop + HotUpdate interop；界面注入照制作队列的通道（Vuplex WebView `ExecuteJavaScript` 带回调重载 + drain 命令队列）。
+
+**Spec:** `docs/superpowers/specs/2026-12-06-cook-queue-design.md`（v1.1，设计已批准）。决策依据：`docs/adr/0001-ingredients-stay-in-place-with-ledger.md`、`docs/adr/0002-drive-stove-vanilla-instance-notify.md`。界面与文案照原型 `design-proto/cook-queue-panel.html`。
+
+## Global Constraints
+
+- 引用路径：`E:\SteamLibrary\steamapps\common\Survival Log\BepInEx\{core,interop}\`（csproj HintPath 照抄 `CraftQueue/SurvivalLog.CraftQueue/SurvivalLog.CraftQueue.csproj`）。本 mod 不需要 `0Harmony`。
+- csproj：`net6.0`、`AssemblyName` 和 `RootNamespace` 都是 `SurvivalLog.CookQueue`、`Nullable=disable`、`DebugType=embedded`。`<Version>` 由作者定，计划里只占位。
+- 插件标识：Guid `com.local.survivallog.cookqueue`，Name `CookQueue`，ModCenter 显示名「烹饪队列」，mcSpec 2。
+- 正式配置只有一键 `[General] Enabled`（默认 true；false = 不注册帧循环且零日志零行为）。开发期 Task 5–7 临时加一个点检入口 `[Dev] SelfTestRecipe`，Task 8 删掉。
+- 红线（spec §2 反目标、§6）：不改存档、不改游戏文件、不动官方前台烹饪；不在官方回调和 Reducer 里改数据；队列和账本只在内存。
+- 行数上限：每个 C# 模块 ≤500 行，工具模块 ≤300 行。单文件单职责。
+- 取证基线 gamekb `2026-12-05_27111138`。计划里点名的私有成员都靠 interop 直调（套件已有先例），收尾任务统一登记 `moddeps.json`。
+- 验证方式：构建看退出码——`"E:/Game/Mod/survivallog-mods/sdk/dotnet/dotnet.exe" build "E:/Game/Mod/survivallog-mods/CookQueue/SurvivalLog.CookQueue" -c Release > build.log 2>&1; echo $?`（不许接管道，退出码会被吃掉）。功能靠实机点检：游戏日志前缀 `[CookQueue.<模块名>]`，每个点检步骤写明看哪几行日志。
+- 游戏单实例红线：作者在玩时不启动、不杀游戏进程；需要实机时先征得作者同意。
+- 代码：无明确要求不写注释、不写测试；取证结论和实现取舍写进 `SurvivalLog.CookQueue/DESIGN.md`。每个任务同步改 `DESIGN.md`。
+- 提交：只在作者指示时、只在任务边界提交，格式 `<type>：<描述>`；`git add` 写明确文件清单，不用 `-A`。
+
+## Review Focus
+
+spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应任务的点检步骤。
+
+1. **灶台正忙时队列开火会把在做的锅冲掉**（灶台收到通知不检查忙闲）→ Task 5 Step 7 第 ④ 项
+2. **菜谱过不了灶台校验时会被做成黑暗料理**（校验全拒也照样开火）→ Task 4 Step 4 第 ② 项
+3. **背包满了成品掉在地上**（官方领取在背包满时会丢在家具脚下）→ Task 5 Step 7 第 ③ 项
+4. **读档后台面上留下的成品被队列代收**（只认自己做的）→ Task 5 Step 7 第 ⑤ 项
+5. **一堆多件的食材被整堆吃掉**（官方按整实例扣）→ Task 3 Step 7 第 ④ 项
+
+---
+
+### Task 1: 项目骨架（可加载的空 mod）
+
+**Files:**
+- Create: `SurvivalLog.CookQueue/SurvivalLog.CookQueue.csproj`
+- Create: `SurvivalLog.CookQueue/CookQueuePlugin.cs`
+- Create: `SurvivalLog.CookQueue/modcenter.json`
+- Create: `SurvivalLog.CookQueue/DESIGN.md`
+- Create: `SurvivalLog.CookQueue/CHANGELOG.md`
+
+**Interfaces:**
+- Produces: `public sealed class CookQueuePlugin : BasePlugin`，常量 `Guid = "com.local.survivallog.cookqueue"`、`Name = "CookQueue"`、`Version`（与 csproj 一致）；`internal static ManualLogSource Log`；`internal static ConfigEntry<bool> CfgEnabled`
+- Produces: `internal sealed class QueueTicker : MonoBehaviour`，`public void Update()`。本任务里是空壳；Task 5、Task 6 分别往里加 `StoveRunner.FastPoll()` 和 `CookQueueUi.FastPoll()`
+
+- [ ] **Step 1: 建 csproj**——照抄制作队列的 csproj，去掉 `0Harmony` 引用，改程序集名和命名空间，`<Version>` 占位 `0.1.0`；`EmbeddedResource` 本任务只有 `modcenter.json`
+- [ ] **Step 2: 建 modcenter.json**——mcSpec 2、`suite: true`、`id` 同 Guid、`display`「烹饪队列」、`en`「CookQueue」、`summary` 一句话（烹饪任务排队后台执行，成品自动进背包）、`usage` 两段（「怎么用」三条、「提示」三条，内容取 spec §2 和原型横幅）、`groups: []`
+- [ ] **Step 3: 建 CookQueuePlugin.cs**——`Load()`：绑定 `CfgEnabled` → 赋 `Log` → `Enabled` 为 true 时 `ClassInjector.RegisterTypeInIl2Cpp<QueueTicker>()` 并挂到常驻 GameObject 上 → 打一条 `[CookQueue] ticker ready`；`Enabled` 为 false 时打一条后直接返回
+- [ ] **Step 4: 建 DESIGN.md**——功能定位一段、机制链四行（spec §5.4–§5.8 各一行）、指向 spec 和两份 ADR；CHANGELOG.md 空壳
+- [ ] **Step 5: 构建**——命令见 Global Constraints，Expected: 退出码 0，0 error
+- [ ] **Step 6: 实机点检**——dll 放进游戏 `BepInEx/plugins/`，启动进存档：日志有 `[CookQueue] ticker ready`；把 Enabled 改成 false 再启动：没有任何 `[CookQueue]` 开头的日志
+- [ ] **Step 7: Commit** `feat：CookQueue 项目骨架（插件壳+ModCenter 清单）`
+
+### Task 2: 队列模型与快照
+
+**Files:**
+- Create: `SurvivalLog.CookQueue/QueueState.cs`
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`（数据模型节）
+
+**Interfaces:**
+- Produces:
+  - `public enum TaskStatus { Queued = 0, Cooking = 1, Blocked = 2, Done = 3 }`
+  - `public sealed class CookTask`：`int TaskId; int RecipeId; string DishName = ""; int IconId; int Left; int Total; TaskStatus Status; string BlockedReason = ""; readonly List<List<long>> ReserveGroups`
+  - `public sealed class StoveQueue`：`long FurnitureId; readonly List<CookTask> Tasks = new(); string PauseReason = ""; int Done; int[] Allowed = new int[0]`
+  - `public struct StoveView`：`string Heat; int HeatPct; string Phase; string Cooking; int Progress; bool Supported`
+  - `static class QueueState`：`Dictionary<long, StoveQueue> Stoves`；`HashSet<long> ReservedItemIds`；`StoveQueue Stove(long furnitureId)`（没有就建）；`StoveQueue Find(long furnitureId)`；`int Add(StoveQueue stove, CookTask t)`；`bool Remove(long furnitureId, int taskId)`；`void SyncReservedIds()`；`void ClearAll()`；`string SnapshotJson(long furnitureId, in StoveView view, Func<long, string> itemName)`
+- 调用约定：`ReserveGroups` 每份一组，按入队顺序排；`Cooking` 的任务不改 `ReserveGroups`，出锅收尾时才移走第一组。`SyncReservedIds()` = 所有灶台所有任务的所有组求并集，任务增删或 `ReserveGroups` 变动后必调
+
+- [ ] **Step 1: 实现模型与集合操作**——`Remove` 出队后调 `SyncReservedIds()`；`ClearAll` 清两个集合并把自增 id 归 1
+- [ ] **Step 2: 实现 `SnapshotJson`**——手写拼接，不用序列化库；中文原样，引号和反斜杠转义。字段和取值照 spec §5.9：`supported`（照抄 `view.Supported`）、`stove{heat,heatPct,phase,cooking,progress}`、`pause`、`resume`（`PauseReason == "手动停止"` 才是 true）、`reserved`（`ReservedItemIds` 里 `itemName` 不为空的件数；`itemName` 对已经不存在的物品返回 null）、`done`（`stove.Done`）、`allowed`（`stove.Allowed`）、`tasks[{id,name,icon,left,total,status,reason,inged}]`。`status` 写 queued / cooking / blocked；`inged` 是第一组里每件物品的名字（`itemName(instanceId)`），由调用方判断物品是否还在
+- [ ] **Step 3: 构建**——Expected: 退出码 0
+- [ ] **Step 4: 实机点检**——`QueueTicker.Update` 里临时加：烹饪界面第一次打开时，建 2 条假任务并打印一次 `SnapshotJson`。Expected: 日志里 JSON 结构完整，能用 JSON 解析器原样解析。点检后删掉临时代码
+- [ ] **Step 5: Commit** `feat：队列数据模型与快照序列化`
+
+### Task 3: 选料器
+
+**Files:**
+- Create: `SurvivalLog.CookQueue/IngredientPicker.cs`
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`（选料节）
+
+**Interfaces:**
+- Produces:
+  - `public enum PickFail { None = 0, Shortage, BigStack }`
+  - `static class IngredientPicker`
+    - `bool StoveAllows(int recipeId, Config_FurnitureCook cookCfg)`
+    - `int NeedCount(int recipeId)`
+    - `int[] AllowedRecipes(Config_FurnitureCook cookCfg)`
+    - `List<List<long>> Pick(int recipeId, int portions, HashSet<long> exclude, out PickFail fail, out string missingText)`
+    - `List<long> CollectOwners()`
+    - `string ItemName(long instanceId)`
+- `Pick` 不改任何游戏状态，也不登记账本，登记由调用方做。成功时返回 `portions` 组，每组是该份要用的实例 id；失败时返回空表并给 `fail`、`missingText`。
+
+- [ ] **Step 1: 实现取料池**——`CollectOwners()` 顺序：`ActionDispatcher.GetLeadingRoleAgentId()` → `AgentManager.GetFurnituresWithBag(am.GetHomeMapId(), true, false, false)` 里 `Config_Furniture.BagId > 0` 的家具，功能包和功能家具的排除名单照抄制作队列的 `MaterialPicker`；5 秒缓存。灶台台面一律不进池
+- [ ] **Step 2: 实现准入过滤**——物品可选的条件：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`、`ItemData.Locked == false`、`ItemCount == 1`，且 id 不在 `exclude` 里、没被本次 `Pick` 的其它需求占用
+- [ ] **Step 3: 实现固定菜谱选料**——`Config_CookingRecipe.SpecificItems` 每一项取 1 件 `ItemConfigId` 相等的实例；同类候选里 `ItemData.TimeLeft` 小的优先（`TimeLeft <= 0` 当作不坏，排最后）
+- [ ] **Step 4: 实现标签菜谱选料**——`TagCombo` 每一项取 1 件 `Config_Item.SubCategory` 等于该标签的实例。食材档位 = `(int)CookingTierResolver.ResolveIngredientTier(cfg)`（NA=0、High=1、Mid=2、Low=3）。菜谱 `Tier` 不是 0 时只取档位编号 ≥ `Tier` 的（先同档，再更低档，不取更高档，NA 也不要）；`Tier` 是 0 时不限档。同一档里 `TimeLeft` 小的优先
+- [ ] **Step 5: 实现失败分类和辅助方法**——某个需求没有可选实例：池里有对的东西但都是 `ItemCount > 1` 的堆 → `BigStack`；否则 `Shortage`。`missingText`：固定需求写食材名（顿号连接），标签需求写「符合标签的食材」。`NeedCount` = `SpecificItems.Count + TagCombo.Count`。`StoveAllows` = `cookCfg.AllowedRecipes` 含该 id 且 `NeedCount <= cookCfg.MaxFoodCount`。`AllowedRecipes` 遍历 `ConfigManager._Config_CookingRecipe_Dict` 过滤后按 id 升序
+- [ ] **Step 6: 构建**——Expected: 退出码 0
+- [ ] **Step 7: 实机点检**——`QueueTicker.Update` 里临时加：烹饪界面第一次打开时，对一个固定菜谱和一个标签菜谱各跑一次 `Pick(…, 2, new HashSet<long>(), …)`，打印选中的物品名、所在容器、`TimeLeft`、档位。Expected：①固定菜谱选出的两份互不重复，快坏的排在前面；②标签菜谱选出的都是同档或更低档，没有更高档；③把其中一种食材全拿走再开界面 → `Shortage`、`missingText` 正确；④池里只留一堆 3 个的同种食材 → `BigStack`（Review Focus 5）。点检后删掉临时代码
+- [ ] **Step 8: Commit** `feat：选料器（官方口径+记账排除+档位规则）`
+
+### Task 4: 灶台接口封装
+
+**Files:**
+- Create: `SurvivalLog.CookQueue/StoveOps.cs`
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`（灶台接口节）
+
+**Interfaces:**
+- Consumes: `IngredientPicker.Pick`（Task 3，点检时用）
+- Produces: `static class StoveOps`
+  - `Furniture FindStove(long furnitureId)`
+  - `CookingComponent Comp(Furniture f)`
+  - `Config_FurnitureCook CookCfg(CookingComponent c)`
+  - `List<ItemData> Bench(Furniture f)`（托管的 `List<ItemData>`，逐个拷出来，不留 il2cpp 列表引用）
+  - `bool HeatOk(CookingComponent c, Config_FurnitureCook cfg, out string pauseReason)`
+  - `int FuelPercent(CookingComponent c)`
+  - `float CookDuration(int recipeId, Config_FurnitureCook cfg)`
+  - `bool MoveToBench(long furnId, List<long> ids, Dictionary<long, long> origOwner)`
+  - `bool MoveBack(long furnId, IEnumerable<long> ids, Dictionary<long, long> origOwner)`
+  - `bool Validate(Furniture f, int recipeId, Config_FurnitureCook cfg)`
+  - `bool Start(Furniture f, int recipeId, float cookDuration, out bool dark)`
+  - `void Stop(Furniture f)`
+  - `bool CanCollect(Furniture f)`
+  - `void Collect(Furniture f)`
+  - `int ReturnToBag(Furniture f, IEnumerable<ItemData> items)`
+
+- [ ] **Step 1: 实现读取类方法**——`FindStove`：`AgentManager.GetAgent(id)` 再 `TryCast<Furniture>`；`Comp`：`AgentTools.GetAgentComponent<CookingComponent>(f)`（游戏自己实例化过这个泛型）；`CookCfg`：`c.GetCookFurnitureConfig()`；`Bench`：`ItemManager.GetItemDataList(f.InstanceId)`；`HeatOk`：`cfg.CookType == 1` 且 `c.GetFuelSlots()` 数量为 0 → `pauseReason = "燃料不足"`，`cfg.CookType == 2` 且 `BattleLogicWorld._PowerManager.IsPowerOff()` → `"停电"`，其余 true；`FuelPercent`：燃料型第一个燃料槽的 `(int)((1 - BurnProgress) * 100)`，没有燃料槽给 0，电力型给 100；`CookDuration`：`recipe.CookTime / (cfg.SpeedRate > 0 ? cfg.SpeedRate : 1f)`
+- [ ] **Step 2: 实现 `MoveToBench` / `MoveBack`**——`MoveToBench` 逐件：记 `origOwner[id] = item.OwnerId`，调 `ItemManager.OnCookingQuickMoveSilent(id, item.OwnerId, furnId)`（私有，interop 直调）；全搬完逐件核对 `ItemData.OwnerId == furnId`。有任何一件没到位：对已经上了台面的调 `MoveBack`，返回 false。`MoveBack` 按原容器分组调 `ItemManager.TryQuickMoveItems(ids, furnId, origOwner, true)`，放不回原容器的留给调用方用 `ReturnToBag` 兜底
+- [ ] **Step 3: 实现校验、开火、停止、领取、退回**——`Validate`：`f.ValidateClientRecipeIds(只含 recipeId 的 Il2CppSystem List<int>, ItemManager.GetItemDataList(f.InstanceId), cfg)`（私有）的结果里有 `recipeId`。`Start`：`new CookingStartData()`，`RecipeIds` 赋一个新的 `Il2CppSystem.Collections.Generic.List<int>` 并放一个 id，`CookDuration` 用传入值，调 `EventDispatcherTools.NotifyInstance<CookingStartData>(f.InstanceId, EnumNotify_Cooking.CookingStart, data)`；通知是同步的，返回后读 `Comp(f)`：`dark = MatchedRecipeId == 100`，返回 `State == CookingState.Running && !dark`。`Stop`：`EventDispatcherTools.NotifyInstance(f.InstanceId, EnumNotify_Cooking.CookingStop)`。`CanCollect`：`ItemManager.CanMoveAllInto(f.InstanceId, ActionDispatcher.GetLeadingRoleAgentId())`。`Collect`：`f.DoCookingProductPickup()`。`ReturnToBag`：逐件 `ItemManager.TryReturnCookingIngredientToBag(item, 背包 id, item.OrigBagPos)`，返回成功件数
+- [ ] **Step 4: 构建 + 实机点检**——临时入口（`QueueTicker.Update`，烹饪界面第一次打开时触发一次，点检后删）：对当前灶台跑 `Pick → MoveToBench → Validate → Start`，每步打一行日志，30 秒后 `CanCollect → Collect`。Expected：①锅开火、官方界面显示烹饪中，30 秒后成品进背包、台面空（spec §7 第 1 条）；②换成一个 `AllowedRecipes` 不含的菜谱 id 再跑：`Validate` 返回 false，台面食材退回原容器，没有开火、没有黑暗料理（Review Focus 2）；③`Start` 之后日志里 `State` 是 Running、`MatchedRecipeId` 等于送进去的菜谱 id；④征得作者同意后，手动把一堆 3 个的同种食材放上台面开火，看完是不是整堆被吃掉，结论写进 `DESIGN.md`（spec §7 第 2 条，决定选料器「只选堆叠数 1」这条规则要不要调整）
+- [ ] **Step 5: Commit** `feat：灶台接口封装（搬运/校验/开火/停止/领取/退回）`
+
+### Task 5: 运行器
+
+**Files:**
+- Create: `SurvivalLog.CookQueue/StoveRunner.cs`
+- Modify: `SurvivalLog.CookQueue/CookQueuePlugin.cs`（`QueueTicker.Update` 里调 `StoveRunner.FastPoll()`；临时加配置 `[Dev] SelfTestRecipe`，int，默认 0）
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`（运行器节）
+
+**Interfaces:**
+- Consumes: `QueueState`（Task 2）、`IngredientPicker`（Task 3）、`StoveOps`（Task 4）
+- Produces: `static class StoveRunner`
+  - `bool Enqueue(long furnitureId, int recipeId, out string msg)`
+  - `bool Cancel(long furnitureId, int taskId, out string msg)`
+  - `bool Resume(long furnitureId)`（返回是否解除了一次「手动停止」暂停）
+  - `bool StoveView(long furnitureId, out StoveView view)`
+  - `void FastPoll()`
+- 文案常量（原样使用）。整队暂停：`燃料不足`、`停电`、`背包已满`、`台面有物品`、`手动停止`。任务挂起：`灶台已拆除`、`食材不足（缺：X）`、`食材搬不上台面`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火`、`烹饪被打断：食材被取走`。飘字：`已加入烹饪队列：X（食材已记账，还在原处）`、`食材不足，无法加入（缺：X）`、`有食材是整堆的，先拆堆再排队`、`这个灶台做不了这道菜`、`已取消，食材没动过`、`已停火，食材退回背包`、`已停火，有食材留在灶台台面（背包放不下）`、`这一份已停止，食材退回背包`。
+
+- [ ] **Step 1: 实现 `Enqueue` / `Cancel` / `Resume`**——`Enqueue`：`StoveAllows` 不通过 → 「这个灶台做不了这道菜」；`Pick(recipeId, 1, QueueState.ReservedItemIds, …)` 失败 → 对应飘字；成功 → 这个灶台上有同菜谱的 `Queued` 任务就加 1 份并追加一组，否则新建任务；`SyncReservedIds()`。`Cancel`：`Queued` / `Blocked` 直接出队，飘字「已取消，食材没动过」；`Cooking` → `StoveOps.Stop` → 台面上属于这一份的食材 `ReturnToBag`（没全退回去就是「有食材留在灶台台面」那条）→ 出队。`Resume`：这个灶台的 `PauseReason` 是「手动停止」就清掉并返回 true
+- [ ] **Step 2: 实现轮询骨架和界面开关沿**——`FastPoll` 每帧：`BattleLogicWorld` 实例变了 → `QueueState.ClearAll()` 并清运行器自己的记录（在制表、待领表）；然后做完成检测（Step 6），再按 0.5 秒节流进 `Poll`。`Poll` 开头看烹饪界面：`ReduxUISystem.IsUIActive(typeof(WebUI_Cooking))` 从 false 变 true 时，有队列在制且 `BattleLogicWorld.Instance.IsPause` 为 true → 调 `BattleLogicWorld.Instance.OnResume()` 并打日志；界面开着时记下 `State_Web_Cooking.CurrentFurnitureId`；从 true 变 false 时对这个灶台 id 调 `Resume`
+- [ ] **Step 3: 实现每轮的前置部分**——对每个有任务的灶台，依次：
+  ①这个灶台在本队列的「待领表」里（有做完没领走的成品）→ `CanCollect` 成立就 `Collect` 并按 Step 6 收尾，不成立就把暂停设成「背包已满」；两种情况本轮都到此为止
+  ②`PauseReason` 是「手动停止」→ 本轮到此为止
+  ③恢复挂起的任务：对每个 `Blocked` 任务，挂起原因不是 `灶台已拆除`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火` 这四种时，用 `Pick(recipeId, task.Left, 其它任务记账的并集, …)` 重新选料，成功就换掉 `ReserveGroups`、转 `Queued`、调 `SyncReservedIds()`、打日志
+  ④前置条件：灶台找不到 → 这个灶台的任务全部挂起 `灶台已拆除`，本轮到此为止；`CookingComponent.State` 不是 `Idle` → 等下一轮；台面不空 → 暂停 `台面有物品`；`HeatOk` 不成立 → 暂停为它给的原因。上一轮的 `燃料不足`、`停电`、`台面有物品` 这次条件解除了就清掉
+- [ ] **Step 4: 实现派发**——接 Step 3，取第一个 `Queued` 的任务（跳过 `Blocked` 的）：
+  - `ReserveGroups[0]` 里有实例已经找不到（`ItemManager.GetItemData` 为 null）→ 用 `Pick` 重选全部剩余份数；失败 → 挂起 `食材不足（缺：X）`，本轮结束
+  - `StoveOps.MoveToBench` 返回 false → 挂起 `食材搬不上台面`
+  - `StoveOps.Validate` 返回 false → `MoveBack`，挂起 `灶台不认这组食材`
+  - `StoveOps.Start` 返回 false → `dark` 为 true 时先 `Stop`；`MoveBack`；`HeatOk` 说是停电就把这个灶台暂停成 `停电`，`dark` 为 true 时挂起 `灶台把这道菜判成了黑暗料理`，其余挂起 `灶台拒绝开火`
+  - 每个失败的分支在 `MoveBack` 之后，对还留在台面上的本份食材调 `ReturnToBag`
+  - 成功 → 任务转 `Cooking`，把灶台记进运行器的在制表；此时烹饪界面开着且世界是暂停的 → `OnResume()`（spec §5.8 第 2 个时刻）。打一条日志：菜名、第几份、搬了哪几件
+- [ ] **Step 5: 实现 `StoveView`**——`view.Phase`：在制表里有这个灶台且 `State` 不是 `Idle` → `cooking`；待领表里有 → `done`；否则 `idle`。`Cooking` = 在制任务的菜名。`Progress` = `(int)(Comp.GetCookingProgress() * 100)`。`Heat`：`cfg.CookType == 1` → `fuel`，`HeatPct` = `StoveOps.FuelPercent`；否则 `power`，`HeatPct` = 100。灶台找不到时返回 false。`Supported` = 这个灶台 `CookCfg.CookMode == 0`
+- [ ] **Step 6: 实现完成检测和收尾**——`FastPoll` 里对在制表的每个灶台读 `State`，回到 `Idle` 就处理：
+  - `HasPendingProduct` 为 true → 把灶台放进待领表，交给下一轮 Step 3 的 ①
+  - 没有待领成品，台面上属于这一份的食材（`ReserveGroups[0]` 里的 id）一件不少 → 玩家在官方界面点了停止：这些食材 `ReturnToBag`，灶台暂停设成 `手动停止`，飘字「这一份已停止，食材退回背包」，然后按下面一条收尾
+  - 没有待领成品，食材缺了 → 被人取走：台面上剩下的本份食材 `ReturnToBag`，任务挂起 `烹饪被打断：食材被取走`
+  - 收尾 = 灶台出在制表、`ReserveGroups` 移走第一组、`task.Left--`、`stove.Done++`、`SyncReservedIds()`；`Left` 为 0 出队，否则任务转 `Queued`
+- [ ] **Step 7: 构建 + 实机点检**——临时入口：`SelfTestRecipe` 不是 0 时，烹饪界面第一次打开就 `Enqueue` 2 份。Expected：
+  ①关界面后两份陆续出锅，成品进背包，地上没有掉落物，日志有每份的开始和收尾
+  ②烹饪中把燃料拿光 → 暂停 `燃料不足`，加燃料后自动继续
+  ③把背包塞满再出锅 → 成品留在台面、地上没有掉落物、暂停 `背包已满`，腾出背包后自动领取（Review Focus 3）
+  ④队列有任务时先手动开火做一道菜 → 队列不派发，手动那锅照常做完、不被冲掉、成品不被代收（Review Focus 1）
+  ⑤烹饪中存档再读档 → 队列清空，台面上的成品还在、没被代收（Review Focus 4）
+  ⑥在官方界面点停止停掉队列这一锅 → 这一份取消、食材退回背包、暂停 `手动停止`，关掉界面后恢复
+  ⑦烹饪中从台面取走一件食材 → 剩余食材退回背包，任务挂起 `烹饪被打断：食材被取走`，下一轮自动重选并重做
+  ⑧`SelfTestRecipe` 换成一个标签菜谱 → 能出锅，成品不是黑暗料理
+- [ ] **Step 8: Commit** `feat：串行运行器（派发/收尾/取消/手动停止/挂起恢复）`
+
+### Task 6: 界面注入
+
+**Files:**
+- Create: `SurvivalLog.CookQueue/CookQueueUi.cs`
+- Create: `SurvivalLog.CookQueue/cookqueue.page.js`
+- Modify: `SurvivalLog.CookQueue/SurvivalLog.CookQueue.csproj`（`cookqueue.page.js` 加进 `EmbeddedResource`）
+- Modify: `SurvivalLog.CookQueue/CookQueuePlugin.cs`（`QueueTicker.Update` 里调 `CookQueueUi.FastPoll()`）
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`（界面节）
+
+**Interfaces:**
+- Consumes: `StoveRunner.Enqueue` / `Cancel` / `Resume` / `StoveView`（Task 5）、`QueueState.SnapshotJson`（Task 2）、`IngredientPicker.ItemName` / `AllowedRecipes`（Task 3）、`StoveOps.CookCfg` / `Comp` / `FindStove` / `FuelPercent`（Task 4）
+- Produces: `static class CookQueueUi { void FastPoll(); }`
+- 页面协议（js ↔ C#）：
+  - 探活：C# 执行 `window.__CK__?__CK__.ui():0`，回 `2` = 烹饪界面可见，`1` = 脚本在但界面没开，其它 = 脚本丢了
+  - 取命令：C# 执行 `window.__CK__&&__CK__.drain()`，回 JSON 数组 `[{"op":"enqueue","recipeId":7101}]`、`[{"op":"cancel","id":3}]`、`[{"op":"resume"}]`
+  - 推数据：C# 执行 `window.__CK__&&__CK__.setData(<快照 JSON>)`
+- C# 侧：`enqueue` / `cancel` / `resume` 调运行器后，把返回的 `msg` 用 `Ac_PopText_AddPopText.SendAction(msg)` 飘出来，并立刻回推一次快照。当前打开的灶台取 `ReduxUISystem.GetStateByUI(typeof(WebUI_Cooking))` 转 `State_Web_Cooking` 后的 `CurrentFurnitureId`。界面每换到一个灶台，就给这个灶台的 `StoveQueue.Allowed` 填 `IngredientPicker.AllowedRecipes(这个灶台的 CookCfg)`
+
+- [ ] **Step 1: CookQueueUi.cs——通道**——照制作队列 `QueueUi.cs` 的通道纪律：`ExecuteJavaScript` 用带回调的重载；bootstrap 拼接去掉尾部分号；脚本活着时每轮只发探针，探活失败才重发全文；命令经 `drain` 取回。快照签名 = 灶台 id + 每个任务的 `id:status:left` + `pause` + `phase` + 进度整数 + `done`，变了才推；界面没开不推
+- [ ] **Step 2: cookqueue.page.js——加宽菜谱列、胶囊、排队按钮**——找到烹饪页的 iframe（Root 里 iframe 的 id 取页面名，制作队列是 `ToolTable`，这里是 `Cooking`，实机核对一次）。快照的 `supported` 为 true 时才注入样式：`.cooking-system:not(.hotpot-view) .right-panel { width: 390px; }`，注完对该窗口派发一次 `resize` 让官方的整页适配重新量；`supported` 为 false（火锅、口粮压制机这类非普通模式的灶台）时把之前挂的元素和样式全部撤掉，这个页面上不留任何注入痕迹。标题行 `#recipePanelTitle` 末尾加「队列 N」胶囊。排队按钮：每 250 毫秒看一次菜谱列表，列表变了就重挂。`#recipeList` 里第 i 个 `.book-item` 对应 `State.lastRecipes[i]`（页面的全局变量）；`!r.craftLocked && r.variantCount <= 1 && allowed` 里有 `r.recipeId` 时在行尾加「排队」。合并条目（`variantCount > 1`）展开后的第 k 个 `.variant-row` 对应 `JSON.parse(r.variantsJson)[k]`，没有 `LockText` 且 `allowed` 里有 `v.RecipeId` 时在行尾加「排队」。点按钮 = 往命令队列放 `{op:"enqueue", recipeId}`，按钮在快照回来之前禁用
+- [ ] **Step 3: cookqueue.page.js——面板、取消、继续、成品窗**——面板是屏幕左侧的固定浮层，盖住背包区；结构、文案、状态显示照原型和 spec §5.9（灶台状态条、暂停提示条、任务行、底部记账行数、空状态）。`resume` 为 true 时暂停条上显示「继续」按钮，点它发 `{op:"resume"}`。取消：`status` 是 cooking 的任务第一次点只把这一行变成确认态「再点一次确认停火（已烧的燃料不退）」，3 秒内再点才发 cancel；其它任务直接发。成品窗：快照的 `done` 比上一次大之后的 2 秒内，每 250 毫秒看一次 `#modalOverlay`，显示着就调页面的 `closeModal()`（官方的成品窗在出锅后 350 毫秒才出现，可能比快照晚）
+- [ ] **Step 4: 构建 + 实机点检**——Expected：①菜谱列 390 像素，菜名和食材完整显示，10 格背包和 12 格背包（开着 CabinetEverywhere 的统一柜宽）各看一次，整页没有被缩小；②合并条目展开后每个变体行有排队按钮，入队的是点的那一条；③开着界面排队 → 锅立刻开火、世界在跑；④关界面后继续做；⑤开着界面出锅不弹「烹饪完成！」；⑥面板取消两路径、手动停止后的暂停条和「继续」；⑦开着火锅灶台、口粮压制机的界面时没有任何注入元素，菜谱列是官方宽度；从普通灶台切到火锅灶台后之前的元素被撤掉
+- [ ] **Step 5: Commit** `feat：烹饪页注入（加宽菜谱列/排队按钮/队列面板）`
+
+### Task 7: 全链路回归
+
+**Files:**
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`（回填点检结论）
+
+- [ ] **Step 1: 对照 spec §2「目标」逐条实机过一遍**——每条在 `DESIGN.md` 的迭代清单里记一行结论和日期
+- [ ] **Step 2: 世界暂停专项**——①队列在制时打开烹饪界面 → 世界恢复运行；②开着界面排队开火 → 世界在跑；③关掉界面后世界仍在跑；④愿望、结算、制作完成弹窗造成的暂停不被误恢复（这几种场景各触发一次，队列没有多调恢复）
+- [ ] **Step 3: 生命周期专项**——切档、读档后队列清空、食材都在原位；卸载 dll 后官方烹饪一切照常；Enabled=false 零行为
+- [ ] **Step 4: Commit**（有修改才提交）`fix：全链路回归修正`
+
+### Task 8: 收尾整理
+
+**Files:**
+- Modify: `SurvivalLog.CookQueue/CookQueuePlugin.cs`（删 `[Dev] SelfTestRecipe`）
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`、`CHANGELOG.md`
+- Create: `README.md`、`ReleaseREADME.md`、`LICENSE`、`release.ps1`（照 `CraftQueue/` 同名文件）
+- Modify: `E:\Game\Mod\survivallog-mods\suite\tools\gamekb\moddeps.json`（登记依赖成员）
+
+- [ ] **Step 1: 删临时入口**——去掉 `SelfTestRecipe` 和所有点检用的临时代码；构建退出码 0；游戏里跑一遍 Task 6 Step 4 的 ①③④ 确认没删坏
+- [ ] **Step 2: 文档回填**——`DESIGN.md` 写全机制和实证结论；`CHANGELOG.md` 首版本条目（写功能，不写版本号）；`modcenter.json` 的 `usage` 按实际行为核对一遍
+- [ ] **Step 3: 发版骨架**——四个文件照制作队列的同名文件，路径和名字换成 CookQueue，版本号留占位
+- [ ] **Step 4: 登记依赖**——`moddeps.json` 里登记：`ItemManager.OnCookingQuickMoveSilent`、`Furniture.ValidateClientRecipeIds`、`CookingTierResolver.ResolveIngredientTier`、`AgentTools.GetAgentComponent<CookingComponent>`、`EventDispatcherTools.NotifyInstance<CookingStartData>` 和不带数据的重载、`EnumNotify_Cooking.CookingStart` / `CookingStop`、`CookingComponent` 的 `State` / `IsCooking` / `HasPendingProduct` / `MatchedRecipeId` / `GetFuelSlots` / `GetCookFurnitureConfig`、`Furniture.DoCookingProductPickup`、`ItemManager` 的 `TryReturnCookingIngredientToBag` / `CanMoveAllInto` / `GetItemData` / `GetItemDataList`、`BattleLogicWorld` 的 `OnResume` / `IsPause` / `_PowerManager`、`State_Web_Cooking.CurrentFurnitureId`、`ReduxUISystem.IsUIActive` / `GetStateByUI`、页面侧的 `State.lastRecipes` 各字段和 `closeModal`。跑一遍 `modcompat_check.js`，Expected: 全绿
+- [ ] **Step 5: Commit** `docs：DESIGN/CHANGELOG/发版骨架与依赖登记`
