@@ -14,6 +14,7 @@ internal struct IngredientCandidate
     public int Tier;
     public int TimeLeft;
     public int Count;
+    public int UseTimes;
 }
 
 internal static class IngredientPool
@@ -116,7 +117,7 @@ internal static class IngredientPool
         return !compost;
     }
 
-    internal static List<IngredientCandidate> Collect(HashSet<long> exclude)
+    internal static List<IngredientCandidate> Collect()
     {
         var table = new List<IngredientCandidate>();
         var im = IM();
@@ -127,10 +128,7 @@ internal static class IngredientPool
             try { items = im.GetItemDataList(owner); } catch { }
             if (items == null) continue;
             for (int i = 0; i < items.Count; i++)
-            {
-                if (!TryRead(items, i, out var c)) continue;
-                if (exclude == null || !exclude.Contains(c.Id)) table.Add(c);
-            }
+                if (TryRead(items, i, out var c)) table.Add(c);
         }
         return table;
     }
@@ -148,6 +146,7 @@ internal static class IngredientPool
             c.Id = item.InstanceId;
             c.Count = item.ItemCount;
             c.TimeLeft = item.TimeLeft;
+            c.UseTimes = item.UseTimes;
             if (item.OriginalTimeLeft > 0 && c.TimeLeft <= 0) return false;
             c.SubCategory = meta.SubCategory;
             c.Tier = meta.Tier;

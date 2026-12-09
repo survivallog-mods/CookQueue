@@ -149,7 +149,7 @@ internal static class SelfTestHarness
                 + (cfg == null ? -1 : cfg.CookMode) + "），跳过开火点检");
             return;
         }
-        var groups = IngredientPicker.Pick(recipeId, 1, new HashSet<long>(), out var fail, out var missingText);
+        var groups = IngredientPicker.Pick(recipeId, 1, new Dictionary<long, int>(), out var fail, out var missingText);
         if (fail != PickFail.None)
         {
             CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 选料失败 " + fail + "，缺：" + missingText + "，跳过开火点检");
@@ -336,7 +336,7 @@ internal static class SelfTestHarness
         try
         {
             var cm = BaseSingleton<ConfigManager>.Instance;
-            var groups = IngredientPicker.Pick(recipeId, 2, new HashSet<long>(), out var fail, out var missingText);
+            var groups = IngredientPicker.Pick(recipeId, 2, new Dictionary<long, int>(), out var fail, out var missingText);
             var sb = new StringBuilder("[CookQueue.SelfTest] 选料 ")
                 .Append(cm.Get_Config_CookingRecipe(recipeId).RecipeName_Local)
                 .Append('(').Append(recipeId).Append(")：");

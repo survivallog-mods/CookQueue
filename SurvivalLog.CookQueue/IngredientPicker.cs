@@ -45,7 +45,7 @@ internal static class IngredientPicker
         return ids.ToArray();
     }
 
-    public static List<List<long>> Pick(int recipeId, int portions, HashSet<long> exclude, out PickFail fail, out string missingText)
+    public static List<List<long>> Pick(int recipeId, int portions, IDictionary<long, int> claimed, out PickFail fail, out string missingText)
     {
         var recipe = RecipeCfg(recipeId);
         var specific = CopyIds(recipe?.SpecificItems);
@@ -56,7 +56,7 @@ internal static class IngredientPicker
             missingText = "";
             return new List<List<long>>();
         }
-        return Group(IngredientPool.Collect(exclude), specific, tags, recipe.Tier, portions, ConfigName, out fail, out missingText);
+        return Group(IngredientPool.Collect(), specific, tags, recipe.Tier, portions, claimed, ConfigName, out fail, out missingText);
     }
 
     public static List<long> CollectOwners() => IngredientPool.StorageOwners();
@@ -77,26 +77,31 @@ internal static class IngredientPicker
         List<int> tags,
         int recipeTier,
         int portions,
+        IDictionary<long, int> claimed,
         Func<int, string> configName,
         out PickFail fail,
         out string missingText)
     {
         var groups = new List<List<long>>(portions);
-        var used = new HashSet<long>();
+        var free = new Dictionary<long, int>();
+        foreach (var c in table)
+            free[c.Id] = Math.Max(1, c.UseTimes) - (claimed != null && claimed.TryGetValue(c.Id, out var n) ? n : 0);
+        var taken = new HashSet<long>();
         var missing = new List<int>();
         bool missingTag = false, bigStack = false;
         for (int p = 0; p < portions; p++)
         {
+            taken.Clear();
             var group = new List<long>(specific.Count + tags.Count);
             for (int i = 0; i < specific.Count; i++)
             {
-                if (Take(table, used, specific[i], false, recipeTier, group)) continue;
+                if (Take(table, free, taken, specific[i], false, recipeTier, group)) continue;
                 if (!missing.Contains(specific[i])) missing.Add(specific[i]);
                 bigStack |= HasStack(table, specific[i], false, recipeTier);
             }
             for (int i = 0; i < tags.Count; i++)
             {
-                if (Take(table, used, tags[i], true, recipeTier, group)) continue;
+                if (Take(table, free, taken, tags[i], true, recipeTier, group)) continue;
                 missingTag = true;
                 bigStack |= HasStack(table, tags[i], true, recipeTier);
             }
@@ -112,17 +117,18 @@ internal static class IngredientPicker
         return new List<List<long>>();
     }
 
-    private static bool Take(List<IngredientCandidate> table, HashSet<long> used, int key, bool byTag, int recipeTier, List<long> group)
+    private static bool Take(List<IngredientCandidate> table, Dictionary<long, int> free, HashSet<long> taken, int key, bool byTag, int recipeTier, List<long> group)
     {
         int best = -1;
         for (int i = 0; i < table.Count; i++)
         {
             var c = table[i];
-            if (c.Count != 1 || used.Contains(c.Id) || !Matches(c, key, byTag, recipeTier)) continue;
+            if (c.Count != 1 || free[c.Id] <= 0 || taken.Contains(c.Id) || !Matches(c, key, byTag, recipeTier)) continue;
             if (best < 0 || RanksBefore(c, table[best], byTag, recipeTier)) best = i;
         }
         if (best < 0) return false;
-        used.Add(table[best].Id);
+        free[table[best].Id]--;
+        taken.Add(table[best].Id);
         group.Add(table[best].Id);
         return true;
     }

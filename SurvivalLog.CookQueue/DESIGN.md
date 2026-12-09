@@ -83,12 +83,12 @@
 ## 5. 选料器（IngredientPicker.cs、IngredientPool.cs）
 
 按官方口径，从家里的食材里给一份菜谱挑出具体用哪几件。只挑选：不搬东西、不登记账本、不改任何游戏状态，记账由调用方做。
-调用方入队时传 `exclude = QueueState.ReservedItemIds`，只在没被记账的食材里选。
+调用方把每个实例已经被别的任务占用的次数（`claimed`）传进来，只在占用没超量的食材里选。
 
 | 成员（`IngredientPicker`，都是静态方法） | 说明 |
 |---|---|
 | `enum PickFail` | `None = 0`、`Shortage`、`BigStack`，见 §5.4 |
-| `Pick(recipeId, portions, exclude, out fail, out missingText)` | 成功返回 `portions` 组，每组是该份要用的实例 id，顺序照菜谱需求；失败返回空表并给 `fail`、`missingText` |
+| `Pick(recipeId, portions, claimed, out fail, out missingText)` | `claimed`：实例 id → 已被别的任务占用的次数，`Pick` 只读不改，没传按空算。成功返回 `portions` 组，每组是该份要用的实例 id，顺序照菜谱需求；多次使用的食材同一个 id 可以出现在好几份的组里，同一份里最多出现一次（§5.3）。失败返回空表并给 `fail`、`missingText` |
 | `StoveAllows(recipeId, cookCfg)` | 菜谱 id 是 100（黑暗料理）恒为 false；否则 `cookCfg.AllowedRecipes` 含该 id，且 `NeedCount(recipeId) <= cookCfg.MaxFoodCount`；`cookCfg` 或名单为空是 false |
 | `NeedCount(recipeId)` | `SpecificItems.Count + TagCombo.Count`；菜谱查不到是 0 |
 | `AllowedRecipes(cookCfg)` | 遍历 `ConfigManager._Config_CookingRecipe_Dict`，留下 `StoveAllows` 为真的，按 id 升序返回 `int[]` |
@@ -118,23 +118,24 @@
 
 - 官方填装同款（`IsCookableIngredient`）：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`（大件要先切割）、`ItemData.Locked == false`。
 - 没变质：`OriginalTimeLeft > 0 && TimeLeft <= 0`（有过保质期但剩余不大于 0）不选。官方填装不看这一条，是队列自己加的；属于推断，实机点检第 ⑤ 项核实。
-- id 不在 `exclude` 里。
 
-`ItemCount` 不在这一步过滤：`ItemCount == 1` 的可以被选中，`ItemCount > 1` 的只用来判 `BigStack`（§5.4）。
+`ItemCount` 不在这一步过滤：`ItemCount == 1` 的可以被选中，`ItemCount > 1` 的只用来判 `BigStack`（§5.4）。被别的任务占用多少（`claimed`）也不在这一步过滤：候选表里是全部满足准入条件的食材，余量在分组时算。
 
 物品的静态属性（`Category`、`CanCook`、`CutProductId`、`SubCategory`、档位）按 configId 缓存在托管字典里，重选频繁时不反复查表。
-产出的候选表是托管结构 `IngredientCandidate`（`Id`、`ConfigId`、`SubCategory`、`Tier`、`TimeLeft`、`Count`），顺序就是取料池的顺序。游戏对象只在取料池这一层出现，Il2Cpp 的列表和字典不长期持有。
+产出的候选表是托管结构 `IngredientCandidate`（`Id`、`ConfigId`、`SubCategory`、`Tier`、`TimeLeft`、`Count`、`UseTimes`），顺序就是取料池的顺序。游戏对象只在取料池这一层出现，Il2Cpp 的列表和字典不长期持有。
 
 ### 5.3 固定菜谱与标签菜谱（IngredientPicker.Group）
 
-分组是不碰游戏对象的纯函数：输入候选表、菜谱的 `SpecificItems` 和 `TagCombo`、菜谱 `Tier`、份数，输出分组。一份一份、一个需求一个需求地取，每取走一件就标记，所以同一份里、各份之间都不会重复用同一件。
+分组是不碰游戏对象的纯函数：输入候选表、菜谱的 `SpecificItems` 和 `TagCombo`、菜谱 `Tier`、份数、`claimed`，输出分组。一份一份、一个需求一个需求地取，取走一件就把它的余量减一。
 
+- **容量**：一件食材的容量 = `max(1, ItemData.UseTimes)`。盐、酱油、冷冻肉这类一个实例有多次用量，官方下锅时会从它身上拆出一次的用量（§6.3），所以同一个实例可以供好几份。某个需求能选它，当且仅当 `claimed` 里记的占用次数加上本次 `Pick` 已经占用它的次数，小于它的容量。单次用量的食材容量是 1，等价于「被占过就不能再用」；余量不够而选不出来算 `Shortage`。
+- **同一份里最多用一次**：同一个实例在同一份里只出现一次，可以出现在不同份的组里。所以 `[盐, 盐]` 这样的菜谱一份要用两件不同的盐，重复标签同理。
 - **固定菜谱**（`SpecificItems` 非空）：每一项取 1 件 `ItemConfigId` 相等的实例，不看档位。
 - **标签菜谱**（`TagCombo` 非空）：每一项取 1 件 `SubCategory` 等于该标签的实例，同一个标签出现几次就取几件不同的。档位 = `(int)CookingTierResolver.ResolveIngredientTier(cfg)`，NA = 0、High = 1、Mid = 2、Low = 3。
   - 菜谱 `Tier` 不是 0：只取档位编号 ≥ `Tier` 的，也就是同档，再逐级往下（2 档菜谱是 Mid 用完用 Low）；编号更小的高档不取，NA 也不要。对齐官方「先同档，再更低档，不取更高档」。
   - 菜谱 `Tier` 是 0：不限档。
 
-同类候选的先后，先比较的优先：
+同类候选的先后，先比较的优先；候选必须是还有余量的实例，先后规则本身没变：
 
 1. 标签菜谱且 `Tier` 不是 0：档位编号小的优先。
 2. 剩余保质期（`TimeLeft`）大于 0 的排在 `TimeLeft <= 0` 的前面（`TimeLeft <= 0` 当作不坏）；都大于 0 时剩余小的优先。
@@ -148,7 +149,7 @@
 |---|---|
 | `None` | 每一份的每个需求都取到了 |
 | `BigStack` | 有需求取不到，且其中至少一个需求在池里有着对的东西，只是都是 `ItemCount > 1` 的堆（对标签需求，这堆的档位还要合规） |
-| `Shortage` | 其它取不到的情况。菜谱查不到、或菜谱一个需求都没有（比如 100 黑暗料理），也按 `Shortage` 返回空表，不给空组 |
+| `Shortage` | 其它取不到的情况，包括余量不够（容量被别的任务或本次的前几份用完）。菜谱查不到、或菜谱一个需求都没有（比如 100 黑暗料理），也按 `Shortage` 返回空表，不给空组 |
 
 `missingText`：固定需求写食材名，顿号连接，同名只写一次，先缺的排前面；标签需求写「符合标签的食材」。
 
@@ -207,11 +208,11 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检，这个值同时是点检用的菜谱 id（见下面 Task 3、Task 4 的步骤）。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
 - `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；触发部分每个进程只做一次，开火成功后的出锅跟进不受这个闸门限制（Task 4 的步骤）。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。
 - Task 2 的步骤：建 3 条假任务（cooking / queued / blocked，菜名带中文、引号、反斜杠）挂到假灶台 id -1 上，调一次 `SnapshotJson`，打一行 `[CookQueue.SelfTest] 快照: {...}`。
-- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：选两个菜谱各跑一次 `Pick(recipeId, 2, new HashSet<long>(), …)`。第一个：`SelfTestRecipe` 的值是 `_Config_CookingRecipe_Dict` 里存在的菜谱 id 时就用它，否则退回 id 最小的 `SpecificItems` 非空的菜谱；哪一个先打一行 `[CookQueue.SelfTest] 点检菜谱 <菜谱名>(<id>)：<原因>` 说明用的是哪个、为什么，原因是「按 SelfTestRecipe 指定」或「非有效菜谱 id（SelfTestRecipe=<值>），退回 id 最小的固定菜谱」。第二个固定是 id 最小的 `TagCombo` 非空的菜谱。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
+- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：选两个菜谱各跑一次 `Pick(recipeId, 2, 空的 claimed, …)`。第一个：`SelfTestRecipe` 的值是 `_Config_CookingRecipe_Dict` 里存在的菜谱 id 时就用它，否则退回 id 最小的 `SpecificItems` 非空的菜谱；哪一个先打一行 `[CookQueue.SelfTest] 点检菜谱 <菜谱名>(<id>)：<原因>` 说明用的是哪个、为什么，原因是「按 SelfTestRecipe 指定」或「非有效菜谱 id（SelfTestRecipe=<值>），退回 id 最小的固定菜谱」。第二个固定是 id 最小的 `TagCombo` 非空的菜谱。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
 - Task 4 的步骤（接在取料池那一行之后）：对当前打开的灶台，用「点检菜谱」真的做一道菜。灶台 id 取烹饪界面状态 `State_Web_Cooking.CurrentFurnitureId`（`ReduxUISystem.GetStateByUI(WebUI_Cooking 的类型)`，模板 `QueueUi.ToolTableState()` 同款写法，取不到按 0 算）。每一步打一行 `[CookQueue.SelfTest] 灶台 …`：
   - 前置：灶台找得到、`CookingComponent.State == Idle`、台面是空的。任何一条不满足就打「灶台当前不空闲或台面不空，跳过开火点检」，什么都不动。
   - 灶台的 `CookCfg.CookMode` 不是 0（火锅、压制）也跳过，另打一行原因：队列只支持普通模式，给火锅灶台发开火通知会走进官方的火锅流程。
-  - `Pick(菜谱 id, 1, 空的 exclude, …)` 失败：打失败原因，结束。
+  - `Pick(菜谱 id, 1, 空的 claimed, …)` 失败：打失败原因，结束。
   - `MoveToBench` → `Validate` → `Start`（时长用 `CookDuration`），每步打一行结果。搬运那一行带每件食材实际上了台面的实例 id（十六进制）；开火那一行带灶台实际的 `State`、`MatchedRecipeId` 和时长。这一步不先查 `StoveAllows`，为的是能用一个灶台名单里没有的菜谱验证 `Validate` 会拦。
   - 发生了官方预拆分（记账 id 和台面 id 不同，§6.3）时，紧跟搬运那一行打一行「官方预拆分」：是哪几件、记账 id → 台面 id、记账的那件搬完还剩几次使用次数。
   - 任何一步失败（包括中途抛异常）：灶台在烧或是黑暗料理就先 `Stop`，再对实际上台面的 `benchIds` `MoveBack`，还留在台面上的 `ReturnToBag`，打一行「已退回食材」（`MoveBack` 结果、退回背包件数、台面剩余件数），不开火。
