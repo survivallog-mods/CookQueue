@@ -1,11 +1,10 @@
+using System;
 using System.Collections.Generic;
 
 namespace SurvivalLog.CookQueue;
 
 internal static class QueueCommands
 {
-    private const string PauseManual = "手动停止";
-
     internal static bool Enqueue(long furnitureId, int recipeId, out string msg)
     {
         msg = "这个灶台做不了这道菜";
@@ -44,25 +43,40 @@ internal static class QueueCommands
         var stove = QueueState.Find(furnitureId);
         var t = stove?.Tasks.Find(x => x.TaskId == taskId);
         if (t == null) return false;
-        var f = StoveOps.FindStove(furnitureId);
-        var comp = f == null ? null : StoveOps.Comp(f);
-        bool fresh = t.Status == TaskStatus.Cooking && comp != null && comp.HasPendingProduct;
-        if (fresh || StoveRunner.IsPending(furnitureId, t))
+        string note = "没开工，食材没动过";
+        msg = "已取消，食材没动过";
+        try
         {
-            msg = "这一份刚出锅，领取后才能取消";
+            var f = StoveOps.FindStove(furnitureId);
+            var comp = f == null ? null : StoveOps.Comp(f);
+            bool fresh = t.Status == TaskStatus.Cooking && comp != null && comp.HasPendingProduct;
+            var ids = StoveRunner.ActiveBench(furnitureId, t);
+            if (fresh || StoveRunner.IsPending(furnitureId, t))
+            {
+                msg = "这一份刚出锅，领取后才能取消";
+                return false;
+            }
+            if (ids != null && comp == null)
+            {
+                msg = "已取消（灶台已不在）";
+                note = "灶台已不在，丢掉在制记录";
+            }
+            else if (ids != null)
+            {
+                StoveOps.Stop(f);
+                var mine = StoveRunner.OnBench(f, ids);
+                int ok = StoveOps.ReturnToBag(f, mine);
+                msg = ok == mine.Count ? "已停火，食材退回背包" : "已停火，有食材留在灶台台面（背包放不下）";
+                note = "停火，食材退回背包 " + ok + "/" + mine.Count + " 件";
+            }
+        }
+        catch (Exception e)
+        {
+            StoveRunner.Warn("取消 #" + taskId + " " + t.DishName, e);
+            msg = "取消失败，请稍后再试";
             return false;
         }
-        msg = "已取消，食材没动过";
-        var ids = StoveRunner.ActiveBench(furnitureId, t);
-        if (ids != null && comp != null)
-        {
-            StoveOps.Stop(f);
-            var mine = StoveRunner.OnBench(f, ids);
-            int ok = StoveOps.ReturnToBag(f, mine);
-            msg = ok == mine.Count ? "已停火，食材退回背包" : "已停火，有食材留在灶台台面（背包放不下）";
-            StoveRunner.Info("取消 #" + taskId + " " + t.DishName + "：停火，食材退回背包 " + ok + "/" + mine.Count + " 件");
-        }
-        else StoveRunner.Info("取消 #" + taskId + " " + t.DishName + "：没开工，食材没动过");
+        StoveRunner.Info("取消 #" + taskId + " " + t.DishName + "：" + note);
         StoveRunner.DropActive(furnitureId);
         QueueState.Remove(furnitureId, taskId);
         StoveRunner.TasksChanged(stove, t);
@@ -72,8 +86,8 @@ internal static class QueueCommands
     internal static bool Resume(long furnitureId)
     {
         var stove = QueueState.Find(furnitureId);
-        if (stove == null || stove.PauseReason != PauseManual) return false;
-        StoveRunner.Lift(stove, PauseManual);
+        if (stove == null || stove.PauseReason != QueueState.PauseManual) return false;
+        StoveRunner.Lift(stove, QueueState.PauseManual);
         return true;
     }
 

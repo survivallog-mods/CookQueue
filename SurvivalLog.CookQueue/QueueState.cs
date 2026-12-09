@@ -46,6 +46,8 @@ public struct StoveView
 
 public static class QueueState
 {
+    public const string PauseManual = "手动停止";
+
     private static int _nextId = 1;
 
     public static readonly Dictionary<long, StoveQueue> Stoves = new();
@@ -110,7 +112,7 @@ public static class QueueState
           .Append("\",\"progress\":").Append(view.Progress)
           .Append("},\"supported\":").Append(view.Supported ? "true" : "false")
           .Append(",\"pause\":\"").Append(Escape(stove?.PauseReason))
-          .Append("\",\"resume\":").Append(stove != null && stove.PauseReason == "手动停止" ? "true" : "false")
+          .Append("\",\"resume\":").Append(stove != null && stove.PauseReason == PauseManual ? "true" : "false")
           .Append(",\"reserved\":").Append(CountReserved(itemName))
           .Append(",\"done\":").Append(stove?.Done ?? 0)
           .Append(",\"allowed\":[");
