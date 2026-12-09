@@ -14,11 +14,12 @@ public enum PickFail
 internal static class IngredientPicker
 {
     private const string TagMissingText = "符合标签的食材";
+    private const int DarkDishId = 100;
 
     public static bool StoveAllows(int recipeId, Config_FurnitureCook cookCfg)
     {
         var allowed = cookCfg?.AllowedRecipes;
-        if (allowed == null) return false;
+        if (recipeId == DarkDishId || allowed == null) return false;
         for (int i = 0; i < allowed.Count; i++)
             if (allowed[i] == recipeId)
                 return NeedCount(recipeId) <= cookCfg.MaxFoodCount;
@@ -37,7 +38,7 @@ internal static class IngredientPicker
         for (int i = 0; i < allowed.Count; i++) whitelist.Add(allowed[i]);
         foreach (var kv in dict)
         {
-            if (kv.Value == null || !whitelist.Contains(kv.Key)) continue;
+            if (kv.Key == DarkDishId || kv.Value == null || !whitelist.Contains(kv.Key)) continue;
             if (NeedCount(kv.Value) <= cookCfg.MaxFoodCount) ids.Add(kv.Key);
         }
         ids.Sort();

@@ -88,7 +88,7 @@
 |---|---|
 | `enum PickFail` | `None = 0`、`Shortage`、`BigStack`，见 §5.4 |
 | `Pick(recipeId, portions, exclude, out fail, out missingText)` | 成功返回 `portions` 组，每组是该份要用的实例 id，顺序照菜谱需求；失败返回空表并给 `fail`、`missingText` |
-| `StoveAllows(recipeId, cookCfg)` | `cookCfg.AllowedRecipes` 含该 id，且 `NeedCount(recipeId) <= cookCfg.MaxFoodCount`；`cookCfg` 或名单为空是 false |
+| `StoveAllows(recipeId, cookCfg)` | 菜谱 id 是 100（黑暗料理）恒为 false；否则 `cookCfg.AllowedRecipes` 含该 id，且 `NeedCount(recipeId) <= cookCfg.MaxFoodCount`；`cookCfg` 或名单为空是 false |
 | `NeedCount(recipeId)` | `SpecificItems.Count + TagCombo.Count`；菜谱查不到是 0 |
 | `AllowedRecipes(cookCfg)` | 遍历 `ConfigManager._Config_CookingRecipe_Dict`，留下 `StoveAllows` 为真的，按 id 升序返回 `int[]` |
 | `CollectOwners()` | 取料池的容器清单，转调 `IngredientPool.StorageOwners()` |
@@ -151,12 +151,12 @@
 
 `missingText`：固定需求写食材名，顿号连接，同名只写一次，先缺的排前面；标签需求写「符合标签的食材」。
 
-按简报的字面，`StoveAllows` 没有排除 100 黑暗料理：表快照里各普通灶台的 `AllowedRecipes` 都含它，而它的需求件数是 0。`Pick` 对它返回 `Shortage`，所以排不进去。
+100 黑暗料理不可排队：它不是一道菜，虽然表快照里各普通灶台的 `AllowedRecipes` 都含它、需求件数是 0。`StoveAllows` 对它恒为 false，`AllowedRecipes` 的结果里也不带它；`Pick` 对它返回 `Shortage`。
 
 ## 6. 临时点检入口（开发期，Task 8 删）
 
-- 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
+- 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检，这个值同时是点检用的菜谱 id（见下面 Task 3 的步骤）。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
 - `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；每个进程只触发一次。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。
 - Task 2 的步骤：建 3 条假任务（cooking / queued / blocked，菜名带中文、引号、反斜杠）挂到假灶台 id -1 上，调一次 `SnapshotJson`，打一行 `[CookQueue.SelfTest] 快照: {...}`。
-- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：从 `_Config_CookingRecipe_Dict` 里按 id 升序找第一个 `SpecificItems` 非空的菜谱和第一个 `TagCombo` 非空的菜谱，各跑一次 `Pick(recipeId, 2, new HashSet<long>(), …)`。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
+- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：选两个菜谱各跑一次 `Pick(recipeId, 2, new HashSet<long>(), …)`。第一个：`SelfTestRecipe` 的值是 `_Config_CookingRecipe_Dict` 里存在的菜谱 id 时就用它，否则退回 id 最小的 `SpecificItems` 非空的菜谱；哪一个先打一行 `[CookQueue.SelfTest] 点检菜谱 <菜谱名>(<id>)：<原因>` 说明用的是哪个、为什么，原因是「按 SelfTestRecipe 指定」或「非有效菜谱 id（SelfTestRecipe=<值>），退回 id 最小的固定菜谱」。第二个固定是 id 最小的 `TagCombo` 非空的菜谱。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
 - 两轮步骤都只读游戏数据、只打日志，不改任何游戏状态；最后把假灶台从 `Stoves` 里删掉。

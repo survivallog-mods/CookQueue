@@ -102,10 +102,15 @@ internal static class SelfTestHarness
 
     private static void LogPicks()
     {
-        int fixedId = 0, tagId = 0;
-        try { FindRecipes(out fixedId, out tagId); }
+        int firstId = 0, tagId = 0;
+        bool specified = false;
+        try { specified = FindRecipes(out firstId, out tagId); }
         catch (Exception e) { Warn("找菜谱", e); }
-        if (fixedId != 0) LogPick(fixedId);
+        if (firstId != 0)
+        {
+            LogRecipeChoice(firstId, specified);
+            LogPick(firstId);
+        }
         if (tagId != 0) LogPick(tagId);
         try
         {
@@ -117,19 +122,38 @@ internal static class SelfTestHarness
         catch (Exception e) { Warn("取料池", e); }
     }
 
-    private static void FindRecipes(out int fixedId, out int tagId)
+    private static bool FindRecipes(out int firstId, out int tagId)
     {
-        fixedId = 0;
+        var dict = BaseSingleton<ConfigManager>.Instance._Config_CookingRecipe_Dict;
+        int specifiedId = CookQueuePlugin.CfgSelfTest.Value;
+        bool specified = dict.TryGetValue(specifiedId, out _);
+        firstId = specified ? specifiedId : 0;
         tagId = 0;
-        foreach (var kv in BaseSingleton<ConfigManager>.Instance._Config_CookingRecipe_Dict)
+        foreach (var kv in dict)
         {
             var recipe = kv.Value;
             if (recipe == null) continue;
             bool hasFixed = recipe.SpecificItems != null && recipe.SpecificItems.Count > 0;
             bool hasTag = recipe.TagCombo != null && recipe.TagCombo.Count > 0;
-            if (hasFixed && (fixedId == 0 || kv.Key < fixedId)) fixedId = kv.Key;
+            if (!specified && hasFixed && (firstId == 0 || kv.Key < firstId)) firstId = kv.Key;
             if (hasTag && (tagId == 0 || kv.Key < tagId)) tagId = kv.Key;
         }
+        return specified;
+    }
+
+    private static void LogRecipeChoice(int recipeId, bool specified)
+    {
+        try
+        {
+            var name = BaseSingleton<ConfigManager>.Instance.Get_Config_CookingRecipe(recipeId)?.RecipeName_Local;
+            var sb = new StringBuilder("[CookQueue.SelfTest] 点检菜谱 ").Append(name).Append('(').Append(recipeId).Append(")：");
+            if (specified)
+                sb.Append("按 SelfTestRecipe 指定");
+            else
+                sb.Append("非有效菜谱 id（SelfTestRecipe=").Append(CookQueuePlugin.CfgSelfTest.Value).Append("），退回 id 最小的固定菜谱");
+            CookQueuePlugin.Log.LogInfo(sb.ToString());
+        }
+        catch (Exception e) { Warn("点检菜谱", e); }
     }
 
     private static void LogPick(int recipeId)
