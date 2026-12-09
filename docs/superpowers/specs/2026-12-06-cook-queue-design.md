@@ -74,6 +74,7 @@
 | **食材档位按价格分**：按 SubCategory 分组（肉、蛋奶、鱼、蔬、果、调味、菇），比较 `Config_Item.price` 和全局表的 `CookingTier_Price_{组}_{High / Mid_Low}`：不低于 High 是 1 档，中间是 2 档，否则 3 档 | `ResolveIngredientTier` 0x2B82D60 反汇编 |
 | **官方标签选料规则**：候选是台面物品、再是背包物品，跳过已锁定的；只看 `SubCategory == 标签`。档位相对菜谱的 `Tier`：先取同档，再取更低档，不取更高档；`Tier == 0` 不限档。同类候选取先遇到的，不看保质期；凑不齐就失败 | `SelectItemsByTagTiered` 0x2B83E40 反汇编 |
 | **官方搬运路径**：`ItemManager.OnCookingQuickMoveSilent(itemId, from, to)` = 多用途调味料预拆分 → 先尝试并堆 → `TryQuickMoveItem` → 刷新待领标记。直接调 `TryQuickMoveItems` 会漏掉预拆分、并堆、待领刷新这三步。两个处理函数都不写台面来源记录 | 0x27AE790、0x27C64C0、0x27C6620、0x27B55E0 反汇编 |
+| **官方搬运会预拆多次使用的食材**：`ItemManager.TryPreSplitForCooking`（0x27C64C0）在食材「堆叠上限 ≤ 1、不是无限使用、最大使用次数 > 1」时调 `SplitItem(id, 1)` 拆出一个只有 1 次用量的新实例，返回新实例的 id；`CookingQuickMoveCore`（0x2799F10）搬的是返回的那个。所以搬上台面的可能不是记账的那个实例，而是从它身上拆出来的一件 | 0x27C64C0、0x2799F10 反汇编 |
 | **`CanMoveAllInto(from, to)`**：把 from 的全部物品逐个模拟放进 to（算负重、逐件摆放），不合并堆叠，任何一件放不下就返回 false | 0x27944D0 反汇编 |
 | **关界面不退台面料**；`BenchOrigins`（台面物品来源）只在点菜谱填装时写，界面重开即清空 | 0x2B79800、0x2B7B1AB 反汇编 |
 | **可用物品池**：`ItemManager.GetAllAvailableItems` = 目标角色背包 + 同一家庭范围内全部家具包；消费者用 `IsExcludedFromCostPool` 排除上锁的包和 5 类功能容器，灶台台面不在排除名单。陷阱取饵、机器人取料、批量消耗都用这个池；家人取食的入口没有追到 | 0x27A2700、0x27A86A0 反汇编 + xref |
@@ -123,7 +124,7 @@ QueueState.ReservedItemIds          // 所有灶台、所有任务的记账并�
 ```
 
 - `ReserveGroups` 的结构和制作队列一致。区别是制作队列的实例已经搬进抽屉，这里的实例还在原来的容器里。
-- 记账按实例 id 记。物品跨容器移动 id 不变，所以玩家把记账的食材从柜子拖进背包，账不会错。
+- 记账按实例 id 记。物品跨容器移动 id 不变，所以玩家把记账的食材从柜子拖进背包，账不会错。按使用次数计量的食材（盐、酱油、冷冻肉这类一个实例有多次用量），同一个实例 id 可以出现在好几份的组里。
 
 ### 5.2 入队与记账
 
@@ -144,7 +145,8 @@ QueueState.ReservedItemIds          // 所有灶台、所有任务的记账并�
 - **固定菜谱**（`SpecificItems` 非空）：每个 configId 取 1 个实例。
 - **标签菜谱**（`TagCombo` 非空）：`TagCombo` 里每个标签就是物品的 `SubCategory`，每个标签取 1 个 `SubCategory` 相等的实例。档位规则对齐官方：相对菜谱的 `Tier`，先取同档，没有再取更低档，不取更高档；`Tier == 0` 不限档。档位按价格分（§3）。同类候选里优先剩余保质期最短的。
 - **粒度**：只选堆叠数等于 1 的实例。官方按整实例消耗，一堆 3 个的食材下锅会整堆被吃掉。因为大堆凑不齐时提示「有食材是整堆的，先拆堆再排队」（制作队列同款）。
-- 同一个实例不能同时满足一份菜的两个需求。
+- 同一个实例在同一份里只用一次。
+- **按使用次数计量的食材可以多份共用**：盐、酱油、冷冻肉这类 `ItemData.UseTimes > 1` 的实例，一份菜用一次，一个实例最多能供几份由它的剩余使用次数决定；别的任务已经占用的次数也算在内。不这样的话一包盐只能排一份菜。
 
 ### 5.4 派发（runner，0.5 秒节流轮询；完成检测走帧级快通道）
 
@@ -161,7 +163,7 @@ QueueState.ReservedItemIds          // 所有灶台、所有任务的记账并�
 
 **步骤**
 
-- **搬上台面**：逐件走官方的烹饪搬运路径 `ItemManager.OnCookingQuickMoveSilent(itemId, from, to)`（私有实例方法，interop 可达），`from` 是这件食材当前所在的容器。这样预拆分、合并、待领刷新都和官方一致。搬完逐件核验 `GetItemData(id).OwnerId == furnId`，有没到位的把已搬的退回原处，任务 Blocked「食材搬不上台面」。
+- **搬上台面**：逐件走官方的烹饪搬运路径 `ItemManager.OnCookingQuickMoveSilent(itemId, from, to)`（私有实例方法，interop 可达），`from` 是这件食材当前所在的容器。这样预拆分、合并、待领刷新都和官方一致。官方搬运对多次使用的食材会先拆出一件再搬，所以搬完不去看记账的 id 在不在台面上，而是看台面上实际多出来的物品：每个记账 id 对应多出一件同配置的物品就算到位。把这些实际 id 记下来，后面的退回、收尾、「是不是被人取走」的判断都用实际 id。有没到位的把已搬的退回原处，任务 Blocked「食材搬不上台面」。
 - **防黑暗料理**：开火前用灶台自己的校验 `Furniture.ValidateClientRecipeIds([RecipeId], 台面物品, 灶台配置)` 复核，结果里必须有这个菜谱。没有就把食材退回原处，任务 Blocked「灶台不认这组食材」。
 - **开火**：`CookingStartData { RecipeIds = [RecipeId], CookDuration = 菜谱.CookTime / 灶台.SpeedRate }`（`SpeedRate` 不大于 0 时按 1），调 `EventDispatcherTools.NotifyInstance<CookingStartData>(furnId, EnumNotify_Cooking.CookingStart, data)`。只送一个菜谱，所以不涉及多锅。
 - **核对开火结果**：通知是同步的，返回后立刻读。`State == Running` 且 `MatchedRecipeId == RecipeId` 才算成功，任务转 Cooking。`State` 还是 Idle 就是灶台拒绝了：退回食材，再按 §5.4 第 4 条判断是停电还是别的原因。`MatchedRecipeId` 是 100（黑暗料理）就立刻发停止通知，退回食材，任务 Blocked「灶台把这道菜判成了黑暗料理」。

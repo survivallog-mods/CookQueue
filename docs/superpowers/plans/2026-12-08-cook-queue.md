@@ -70,7 +70,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
   - `public sealed class StoveQueue`：`long FurnitureId; readonly List<CookTask> Tasks = new(); string PauseReason = ""; int Done; int[] Allowed = new int[0]`
   - `public struct StoveView`：`string Heat; int HeatPct; string Phase; string Cooking; int Progress; bool Supported`
   - `static class QueueState`：`Dictionary<long, StoveQueue> Stoves`；`HashSet<long> ReservedItemIds`；`StoveQueue Stove(long furnitureId)`（没有就建）；`StoveQueue Find(long furnitureId)`；`int Add(StoveQueue stove, CookTask t)`；`bool Remove(long furnitureId, int taskId)`；`void SyncReservedIds()`；`void ClearAll()`；`string SnapshotJson(long furnitureId, in StoveView view, Func<long, string> itemName)`
-- 调用约定：`ReserveGroups` 每份一组，按入队顺序排；`Cooking` 的任务不改 `ReserveGroups`，出锅收尾时才移走第一组。`SyncReservedIds()` = 所有灶台所有任务的所有组求并集，任务增删或 `ReserveGroups` 变动后必调
+- 调用约定：`ReserveGroups` 每份一组，按入队顺序排；`Cooking` 的任务不改 `ReserveGroups`，出锅收尾时才移走第一组。按使用次数计量的食材（`UseTimes > 1`，比如盐、酱油、冷冻肉），同一个实例 id 可以出现在好几份的组里。`SyncReservedIds()` = 所有灶台所有任务的所有组求并集，任务增删或 `ReserveGroups` 变动后必调
 
 - [ ] **Step 1: 实现模型与集合操作**——`Remove` 出队后调 `SyncReservedIds()`；`ClearAll` 清两个集合并把自增 id 归 1
 - [ ] **Step 2: 实现 `SnapshotJson`**——手写拼接，不用序列化库；中文原样，引号和反斜杠转义。字段和取值照 spec §5.9：`supported`（照抄 `view.Supported`）、`stove{heat,heatPct,phase,cooking,progress}`、`pause`、`resume`（`PauseReason == "手动停止"` 才是 true）、`reserved`（`ReservedItemIds` 里 `itemName` 不为空的件数；`itemName` 对已经不存在的物品返回 null）、`done`（`stove.Done`）、`allowed`（`stove.Allowed`）、`tasks[{id,name,icon,left,total,status,reason,inged}]`。`status` 写 queued / cooking / blocked；`inged` 是第一组里每件物品的名字（`itemName(instanceId)`），由调用方判断物品是否还在
@@ -91,13 +91,13 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
     - `bool StoveAllows(int recipeId, Config_FurnitureCook cookCfg)`
     - `int NeedCount(int recipeId)`
     - `int[] AllowedRecipes(Config_FurnitureCook cookCfg)`
-    - `List<List<long>> Pick(int recipeId, int portions, HashSet<long> exclude, out PickFail fail, out string missingText)`
+    - `List<List<long>> Pick(int recipeId, int portions, IDictionary<long, int> claimed, out PickFail fail, out string missingText)`
     - `List<long> CollectOwners()`
     - `string ItemName(long instanceId)`
-- `Pick` 不改任何游戏状态，也不登记账本，登记由调用方做。成功时返回 `portions` 组，每组是该份要用的实例 id；失败时返回空表并给 `fail`、`missingText`。
+- `Pick` 不改任何游戏状态，也不登记账本，登记由调用方做。成功时返回 `portions` 组，每组是该份要用的实例 id；失败时返回空表并给 `fail`、`missingText`。`claimed` 是每个实例已经被别的任务占用的次数：单次用量的食材被占过就不能再用；多次使用次数的食材，`claimed` 加上本次占用的次数不能超过它的 `UseTimes`。
 
 - [ ] **Step 1: 实现取料池**——`CollectOwners()` 顺序：`ActionDispatcher.GetLeadingRoleAgentId()` → `AgentManager.GetFurnituresWithBag(am.GetHomeMapId(), true, false, false)` 里 `Config_Furniture.BagId > 0` 的家具，再排除非储物的功能包和功能家具：`BagId` 在 {1008, 1009, 1010, 2003, 3001, 1050, 1060, 1014, 10001, 10004, 5001–5009, 5011, 5014, 5015, 5017, 5020, 115004} 里的不收；`Furniture.AgentConfigId` 在 {313, 80033, 80164, 1024–1028, 42033, 66196, 330, 384, 389, 9126} 里的不收；`Config_Furniture.CookFurnitureID > 0` 的（烹饪家电）不收；`CompostConfig.IsCompostBin(AgentConfigId)` 为真的（堆肥箱）不收。名单来自制作队列的 `MaterialPicker` 和 CabinetEverywhere 的实证清单；5 秒缓存。灶台台面一律不进池
-- [ ] **Step 2: 实现准入过滤**——物品可选的条件：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`、`ItemData.Locked == false`、`ItemCount == 1`、没变质（`ItemData.OriginalTimeLeft > 0 && ItemData.TimeLeft <= 0` 是有过保质期但已过期，不选——这条是推断，点检第 ⑤ 项核实），且 id 不在 `exclude` 里、没被本次 `Pick` 的其它需求占用
+- [ ] **Step 2: 实现准入过滤**——物品可选的条件：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`、`ItemData.Locked == false`、`ItemCount == 1`、没变质（`ItemData.OriginalTimeLeft > 0 && ItemData.TimeLeft <= 0` 是有过保质期但已过期，不选——这条是推断，点检第 ⑤ 项核实），且占用不超量（`claimed[id]` 加上本次 `Pick` 已经占用它的次数，小于这件食材的容量；容量 = `max(1, ItemData.UseTimes)`）
 - [ ] **Step 3: 实现固定菜谱选料**——`Config_CookingRecipe.SpecificItems` 每一项取 1 件 `ItemConfigId` 相等的实例；同类候选里 `ItemData.TimeLeft` 小的优先（`TimeLeft <= 0` 当作不坏，排最后）
 - [ ] **Step 4: 实现标签菜谱选料**——`TagCombo` 每一项取 1 件 `Config_Item.SubCategory` 等于该标签的实例。食材档位 = `(int)CookingTierResolver.ResolveIngredientTier(cfg)`（NA=0、High=1、Mid=2、Low=3）。菜谱 `Tier` 不是 0 时只取档位编号 ≥ `Tier` 的（先同档，再更低档，不取更高档，NA 也不要）；`Tier` 是 0 时不限档。同一档里 `TimeLeft` 小的优先
 - [ ] **Step 5: 实现失败分类和辅助方法**——某个需求没有可选实例：池里有对的东西但都是 `ItemCount > 1` 的堆 → `BigStack`；否则 `Shortage`。`missingText`：固定需求写食材名（顿号连接），标签需求写「符合标签的食材」。`NeedCount` = `SpecificItems.Count + TagCombo.Count`。`StoveAllows` = 菜谱 id 不是 100（黑暗料理，不是一道可以排的菜）、`cookCfg.AllowedRecipes` 含该 id、且 `NeedCount <= cookCfg.MaxFoodCount`。`AllowedRecipes` 遍历 `ConfigManager._Config_CookingRecipe_Dict` 过滤后按 id 升序
@@ -121,7 +121,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
   - `bool HeatOk(CookingComponent c, Config_FurnitureCook cfg, out string pauseReason)`
   - `int FuelPercent(CookingComponent c)`
   - `float CookDuration(int recipeId, Config_FurnitureCook cfg)`
-  - `bool MoveToBench(long furnId, List<long> ids, Dictionary<long, long> origOwner)`
+  - `bool MoveToBench(long furnId, List<long> ids, Dictionary<long, long> origOwner, out List<long> benchIds)`（`benchIds` 是真正上了台面的实例 id）
   - `bool MoveBack(long furnId, IEnumerable<long> ids, Dictionary<long, long> origOwner)`
   - `bool Validate(Furniture f, int recipeId, Config_FurnitureCook cfg)`
   - `bool Start(Furniture f, int recipeId, float cookDuration, out bool dark)`
@@ -131,7 +131,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
   - `int ReturnToBag(Furniture f, IEnumerable<ItemData> items)`
 
 - [ ] **Step 1: 实现读取类方法**——`FindStove`：`AgentManager.GetAgent(id)` 再 `TryCast<Furniture>`；`Comp`：`AgentTools.GetAgentComponent<CookingComponent>(f)`（游戏自己实例化过这个泛型）；`CookCfg`：`c.GetCookFurnitureConfig()`；`Bench`：`ItemManager.GetItemDataList(f.InstanceId)`；`HeatOk`：`cfg.CookType == 1` 且 `c.GetFuelSlots()` 数量为 0 → `pauseReason = "燃料不足"`，`cfg.CookType == 2` 且 `BattleLogicWorld._PowerManager.IsPowerOff()` → `"停电"`，其余 true；`FuelPercent`：燃料型第一个燃料槽的 `(int)((1 - BurnProgress) * 100)`，没有燃料槽给 0，电力型给 100；`CookDuration`：`recipe.CookTime / (cfg.SpeedRate > 0 ? cfg.SpeedRate : 1f)`
-- [ ] **Step 2: 实现 `MoveToBench` / `MoveBack`**——`MoveToBench` 逐件：记 `origOwner[id] = item.OwnerId`，调 `ItemManager.OnCookingQuickMoveSilent(id, item.OwnerId, furnId)`（私有，interop 直调）；全搬完逐件核对 `ItemData.OwnerId == furnId`。有任何一件没到位：对已经上了台面的调 `MoveBack`，返回 false。`MoveBack` 按原容器分组调 `ItemManager.TryQuickMoveItems(ids, furnId, origOwner, true)`，放不回原容器的留给调用方用 `ReturnToBag` 兜底
+- [ ] **Step 2: 实现 `MoveToBench` / `MoveBack`**——`MoveToBench` 逐件：记 `origOwner[id] = item.OwnerId`，调 `ItemManager.OnCookingQuickMoveSilent(id, item.OwnerId, furnId)`（私有，interop 直调）；每搬一件，对比搬运前台面的 id 快照：台面上新出现的那一件同配置的物品，就是这件食材真正上台面的实例——可能是它自己，也可能是官方为多次使用的食材拆出来的新实例；把新 id 记进 `benchIds`，`origOwner[新 id]` 记这件食材原来的容器。有任何一件搬完后台面上没有多出东西：对已经上了台面的调 `MoveBack`，返回 false。`MoveBack` 按原容器分组调 `ItemManager.TryQuickMoveItems(ids, furnId, origOwner, true)`，放不回原容器的留给调用方用 `ReturnToBag` 兜底
 - [ ] **Step 3: 实现校验、开火、停止、领取、退回**——`Validate`：`f.ValidateClientRecipeIds(只含 recipeId 的 Il2CppSystem List<int>, ItemManager.GetItemDataList(f.InstanceId), cfg)`（私有）的结果里有 `recipeId`。`Start`：`new CookingStartData()`，`RecipeIds` 赋一个新的 `Il2CppSystem.Collections.Generic.List<int>` 并放一个 id，`CookDuration` 用传入值，调 `EventDispatcherTools.NotifyInstance<CookingStartData>(f.InstanceId, EnumNotify_Cooking.CookingStart, data)`；通知是同步的，返回后读 `Comp(f)`：`dark = MatchedRecipeId == 100`，返回 `State == CookingState.Running && !dark`。`Stop`：`EventDispatcherTools.NotifyInstance(f.InstanceId, EnumNotify_Cooking.CookingStop)`。`CanCollect`：`ItemManager.CanMoveAllInto(f.InstanceId, ActionDispatcher.GetLeadingRoleAgentId())`。`Collect`：`f.DoCookingProductPickup()`。`ReturnToBag`：逐件 `ItemManager.TryReturnCookingIngredientToBag(item, 背包 id, item.OrigBagPos)`，返回成功件数
 - [ ] **Step 4: 构建 + 实机点检**——临时入口（在 `SelfTestHarness` 里，烹饪界面第一次打开时触发一次）：用 `SelfTestRecipe` 指定的菜谱，对当前打开的灶台跑 `Pick → MoveToBench → Validate → Start`，每步打一行日志，30 秒后 `CanCollect → Collect`。Expected：①锅开火、官方界面显示烹饪中，30 秒后成品进背包、台面空（spec §7 第 1 条）；②换成一个 `AllowedRecipes` 不含的菜谱 id 再跑：`Validate` 返回 false，台面食材退回原容器，没有开火、没有黑暗料理（Review Focus 2）；③`Start` 之后日志里 `State` 是 Running、`MatchedRecipeId` 等于送进去的菜谱 id；④征得作者同意后，手动把一堆 3 个的同种食材放上台面开火，看完是不是整堆被吃掉，结论写进 `DESIGN.md`（spec §7 第 2 条，决定选料器「只选堆叠数 1」这条规则要不要调整）
 - [ ] **Step 5: Commit** `feat：灶台接口封装（搬运/校验/开火/停止/领取/退回）`
@@ -153,16 +153,16 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
   - `void FastPoll()`
 - 文案常量（原样使用）。整队暂停：`燃料不足`、`停电`、`背包已满`、`台面有物品`、`手动停止`。任务挂起：`灶台已拆除`、`食材不足（缺：X）`、`食材搬不上台面`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火`、`烹饪被打断：食材被取走`。飘字：`已加入烹饪队列：X（食材已记账，还在原处）`、`食材不足，无法加入（缺：X）`、`有食材是整堆的，先拆堆再排队`、`这个灶台做不了这道菜`、`已取消，食材没动过`、`已停火，食材退回背包`、`已停火，有食材留在灶台台面（背包放不下）`、`这一份已停止，食材退回背包`。
 
-- [ ] **Step 1: 实现 `Enqueue` / `Cancel` / `Resume`**——`Enqueue`：`StoveAllows` 不通过 → 「这个灶台做不了这道菜」；`Pick(recipeId, 1, QueueState.ReservedItemIds, …)` 失败 → 对应飘字；成功 → 这个灶台上有同菜谱的 `Queued` 任务就加 1 份并追加一组，否则新建任务；`SyncReservedIds()`。`Cancel`：`Queued` / `Blocked` 直接出队，飘字「已取消，食材没动过」；`Cooking` → `StoveOps.Stop` → 台面上属于这一份的食材 `ReturnToBag`（没全退回去就是「有食材留在灶台台面」那条）→ 出队。`Resume`：这个灶台的 `PauseReason` 是「手动停止」就清掉并返回 true
+- [ ] **Step 1: 实现 `Enqueue` / `Cancel` / `Resume`**——`Enqueue`：`StoveAllows` 不通过 → 「这个灶台做不了这道菜」；`Pick(recipeId, 1, 其它任务对每个实例的占用次数, …)` 失败 → 对应飘字（占用次数的算法：遍历其它任务的 `ReserveGroups`，同一个实例 id 每出现一次算占一次）；成功 → 这个灶台上有同菜谱的 `Queued` 任务就加 1 份并追加一组，否则新建任务；`SyncReservedIds()`。`Cancel`：`Queued` / `Blocked` 直接出队，飘字「已取消，食材没动过」；`Cooking` → `StoveOps.Stop` → 在制表里记的实际台面 id 对应的、还在台面上的食材 `ReturnToBag`（没全退回去就是「有食材留在灶台台面」那条）→ 出队。`Resume`：这个灶台的 `PauseReason` 是「手动停止」就清掉并返回 true
 - [ ] **Step 2: 实现轮询骨架和界面开关沿**——`FastPoll` 每帧：`BattleLogicWorld` 实例变了 → `QueueState.ClearAll()` 并清运行器自己的记录（在制表、待领表）；然后做完成检测（Step 6），再按 0.5 秒节流进 `Poll`。`Poll` 开头看烹饪界面：`ReduxUISystem.IsUIActive(typeof(WebUI_Cooking))` 从 false 变 true 时，有队列在制且 `BattleLogicWorld.Instance.IsPause` 为 true → 调 `BattleLogicWorld.Instance.OnResume()` 并打日志；界面开着时记下 `State_Web_Cooking.CurrentFurnitureId`；从 true 变 false 时对这个灶台 id 调 `Resume`
 - [ ] **Step 3: 实现每轮的前置部分**——对每个有任务的灶台，依次：
   ①这个灶台在本队列的「待领表」里（有做完没领走的成品）→ `CanCollect` 成立就 `Collect` 并按 Step 6 收尾，不成立就把暂停设成「背包已满」；两种情况本轮都到此为止
   ②`PauseReason` 是「手动停止」→ 本轮到此为止
-  ③恢复挂起的任务：对每个 `Blocked` 任务，挂起原因不是 `灶台已拆除`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火` 这四种时，用 `Pick(recipeId, task.Left, 其它任务记账的并集, …)` 重新选料，成功就换掉 `ReserveGroups`、转 `Queued`、调 `SyncReservedIds()`、打日志
+  ③恢复挂起的任务：对每个 `Blocked` 任务，挂起原因不是 `灶台已拆除`、`灶台不认这组食材`、`灶台把这道菜判成了黑暗料理`、`灶台拒绝开火` 这四种时，用 `Pick(recipeId, task.Left, 其它任务对每个实例的占用次数, …)` 重新选料，成功就换掉 `ReserveGroups`、转 `Queued`、调 `SyncReservedIds()`、打日志
   ④前置条件：灶台找不到 → 这个灶台的任务全部挂起 `灶台已拆除`，本轮到此为止；`CookingComponent.State` 不是 `Idle` → 等下一轮；台面不空 → 暂停 `台面有物品`；`HeatOk` 不成立 → 暂停为它给的原因。上一轮的 `燃料不足`、`停电`、`台面有物品` 这次条件解除了就清掉
 - [ ] **Step 4: 实现派发**——接 Step 3，取第一个 `Queued` 的任务（跳过 `Blocked` 的）：
   - `ReserveGroups[0]` 里有实例已经找不到（`ItemManager.GetItemData` 为 null）→ 用 `Pick` 重选全部剩余份数；失败 → 挂起 `食材不足（缺：X）`，本轮结束
-  - `StoveOps.MoveToBench` 返回 false → 挂起 `食材搬不上台面`
+  - `StoveOps.MoveToBench` 返回 false → 挂起 `食材搬不上台面`；成功时把 `benchIds`（真正上了台面的实际实例 id）连同灶台、任务一起记进运行器的在制表
   - `StoveOps.Validate` 返回 false → `MoveBack`，挂起 `灶台不认这组食材`
   - `StoveOps.Start` 返回 false → `dark` 为 true 时先 `Stop`；`MoveBack`；`HeatOk` 说是停电就把这个灶台暂停成 `停电`，`dark` 为 true 时挂起 `灶台把这道菜判成了黑暗料理`，其余挂起 `灶台拒绝开火`
   - 每个失败的分支在 `MoveBack` 之后，对还留在台面上的本份食材调 `ReturnToBag`
@@ -170,7 +170,7 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 - [ ] **Step 5: 实现 `StoveView`**——`view.Phase`：在制表里有这个灶台且 `State` 不是 `Idle` → `cooking`；待领表里有 → `done`；否则 `idle`。`Cooking` = 在制任务的菜名。`Progress` = `(int)(Comp.GetCookingProgress() * 100)`。`Heat`：`cfg.CookType == 1` → `fuel`，`HeatPct` = `StoveOps.FuelPercent`；否则 `power`，`HeatPct` = 100。灶台找不到时返回 false。`Supported` = 这个灶台 `CookCfg.CookMode == 0`
 - [ ] **Step 6: 实现完成检测和收尾**——`FastPoll` 里对在制表的每个灶台读 `State`，回到 `Idle` 就处理：
   - `HasPendingProduct` 为 true → 把灶台放进待领表，交给下一轮 Step 3 的 ①
-  - 没有待领成品，台面上属于这一份的食材（`ReserveGroups[0]` 里的 id）一件不少 → 玩家在官方界面点了停止：这些食材 `ReturnToBag`，灶台暂停设成 `手动停止`，飘字「这一份已停止，食材退回背包」，然后按下面一条收尾
+  - 没有待领成品，台面上属于这一份的食材（在制表里记的实际台面 id）一件不少 → 玩家在官方界面点了停止：这些食材 `ReturnToBag`，灶台暂停设成 `手动停止`，飘字「这一份已停止，食材退回背包」，然后按下面一条收尾
   - 没有待领成品，食材缺了 → 被人取走：台面上剩下的本份食材 `ReturnToBag`，任务挂起 `烹饪被打断：食材被取走`
   - 收尾 = 灶台出在制表、`ReserveGroups` 移走第一组、`task.Left--`、`stove.Done++`、`SyncReservedIds()`；`Left` 为 0 出队，否则任务转 `Queued`
 - [ ] **Step 7: 构建 + 实机点检**——临时入口：`SelfTestRecipe` 不是 0 时，烹饪界面第一次打开就 `Enqueue` 2 份。Expected：
