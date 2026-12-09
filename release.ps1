@@ -48,9 +48,9 @@ if (Test-Path $pkg) { Remove-Item $pkg -Recurse -Force }
 New-Item (Join-Path $pkg 'BepInEx\plugins') -ItemType Directory -Force | Out-Null
 New-Item (Join-Path $pkg 'BepInEx\config')  -ItemType Directory -Force | Out-Null
 Copy-Item $dll (Join-Path $pkg 'BepInEx\plugins') -Force
-# ---- cfg preset: copy from game runtime cfg and normalize to release defaults ----
-# (normalization ported verbatim from mod_stack tools\make_mods_release.ps1; keeps
-#  local experiment values out of the release package)
+# ---- cfg preset: copy from game runtime cfg as-is (no key normalization) ----
+# (only re-encoded as UTF-8 without BOM; whatever the local cfg holds, leftover test entries
+#  included, ships in the package - clean it by hand before releasing)
 $cfgName = 'com.local.survivallog.' + $modName.ToLower() + '.cfg'
 $srcCfg = Join-Path $game ('BepInEx\config\' + $cfgName)
 if (Test-Path $srcCfg) {
