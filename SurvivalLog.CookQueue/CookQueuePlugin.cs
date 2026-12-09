@@ -22,7 +22,7 @@ public sealed class CookQueuePlugin : BasePlugin
     public override void Load()
     {
         CfgEnabled = Config.Bind("General", "Enabled", true,
-            "总开关（ModCenter 启停直写）：false = 不注册帧循环且零日志零行为，等效卸载");
+            "总开关（ModCenter 启停直写）：false = 不注册帧循环且零行为，等效卸载");
 
         Log = base.Log;
 

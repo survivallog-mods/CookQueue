@@ -1,9 +1,6 @@
 {
-  "mcSpec": 2,
-  "suite": true,
-  "id": "com.local.survivallog.cookqueue",
+  "mcSpec": 3,
   "display": "烹饪队列",
-  "en": "CookQueue",
   "summary": "烹饪任务排队后台执行：入队只记账不搬食材，关界面继续做，成品自动进背包。",
   "usage": {
     "intro": "烹饪界面的菜谱书多一个「排队」按钮：点一次是一份，食材原地不动只记账，之后随时关界面去干别的，队列逐份驱动灶台。",
