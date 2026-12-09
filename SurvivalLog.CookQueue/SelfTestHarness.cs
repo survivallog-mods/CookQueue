@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.Text;
 using GameCore.HotUpdate;
+using GameCore.HotUpdate.Battle.Logic;
 using GameCore.HotUpdate.ReduxUI;
 using UnityEngine;
 
@@ -8,6 +11,9 @@ namespace SurvivalLog.CookQueue;
 internal static class SelfTestHarness
 {
     private const long FakeStoveId = -1L;
+
+    private static readonly Il2CppSystem.Type CookingUiType =
+        Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Cooking));
 
     private static readonly Dictionary<long, string> FakeItemNames = new()
     {
@@ -33,9 +39,12 @@ internal static class SelfTestHarness
 
     private static bool CookingUiActive()
     {
-        return BaseSingleton<ReduxUISystem>.IsInstanceCreated
-            && BaseSingleton<ReduxUISystem>.Instance.IsUIActive(
-                Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Cooking)));
+        try
+        {
+            return BaseSingleton<ReduxUISystem>.IsInstanceCreated
+                && BaseSingleton<ReduxUISystem>.Instance.IsUIActive(CookingUiType);
+        }
+        catch { return false; }
     }
 
     private static void LogSnapshot()
@@ -86,9 +95,86 @@ internal static class SelfTestHarness
         };
         var json = QueueState.SnapshotJson(FakeStoveId, view, FakeName);
         CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 快照: " + json);
+        LogPicks();
         QueueState.Stoves.Remove(FakeStoveId);
         QueueState.SyncReservedIds();
     }
+
+    private static void LogPicks()
+    {
+        int fixedId = 0, tagId = 0;
+        try { FindRecipes(out fixedId, out tagId); }
+        catch (Exception e) { Warn("找菜谱", e); }
+        if (fixedId != 0) LogPick(fixedId);
+        if (tagId != 0) LogPick(tagId);
+        try
+        {
+            var owners = IngredientPicker.CollectOwners();
+            var sb = new StringBuilder("[CookQueue.SelfTest] 取料池 ").Append(owners.Count).Append(" 个容器");
+            foreach (var owner in owners) sb.Append(" 0x").Append(owner.ToString("X"));
+            CookQueuePlugin.Log.LogInfo(sb.ToString());
+        }
+        catch (Exception e) { Warn("取料池", e); }
+    }
+
+    private static void FindRecipes(out int fixedId, out int tagId)
+    {
+        fixedId = 0;
+        tagId = 0;
+        foreach (var kv in BaseSingleton<ConfigManager>.Instance._Config_CookingRecipe_Dict)
+        {
+            var recipe = kv.Value;
+            if (recipe == null) continue;
+            bool hasFixed = recipe.SpecificItems != null && recipe.SpecificItems.Count > 0;
+            bool hasTag = recipe.TagCombo != null && recipe.TagCombo.Count > 0;
+            if (hasFixed && (fixedId == 0 || kv.Key < fixedId)) fixedId = kv.Key;
+            if (hasTag && (tagId == 0 || kv.Key < tagId)) tagId = kv.Key;
+        }
+    }
+
+    private static void LogPick(int recipeId)
+    {
+        try
+        {
+            var cm = BaseSingleton<ConfigManager>.Instance;
+            var groups = IngredientPicker.Pick(recipeId, 2, new HashSet<long>(), out var fail, out var missingText);
+            var sb = new StringBuilder("[CookQueue.SelfTest] 选料 ")
+                .Append(cm.Get_Config_CookingRecipe(recipeId).RecipeName_Local)
+                .Append('(').Append(recipeId).Append(")：");
+            if (fail != PickFail.None)
+            {
+                sb.Append("失败 ").Append(fail).Append("，缺：").Append(missingText);
+            }
+            else
+            {
+                for (int g = 0; g < groups.Count; g++)
+                {
+                    sb.Append(g == 0 ? "第" : "；第").Append(g + 1).Append("份 ");
+                    for (int i = 0; i < groups[g].Count; i++)
+                    {
+                        if (i > 0) sb.Append('、');
+                        AppendPicked(sb, groups[g][i]);
+                    }
+                }
+            }
+            CookQueuePlugin.Log.LogInfo(sb.ToString());
+        }
+        catch (Exception e) { Warn("选料 " + recipeId, e); }
+    }
+
+    private static void AppendPicked(StringBuilder sb, long instanceId)
+    {
+        var item = BaseSingleton<BattleLogicWorld>.Instance._ItemManager.GetItemData(instanceId);
+        var cfg = item == null ? null : BaseSingleton<ConfigManager>.Instance.Get_Config_Item(item.ItemConfigId);
+        sb.Append(IngredientPicker.ItemName(instanceId))
+          .Append("[owner=0x").Append((item?.OwnerId ?? 0).ToString("X"))
+          .Append(" TimeLeft=").Append(item?.TimeLeft ?? 0)
+          .Append(" 档位=").Append(cfg == null ? 0 : (int)CookingTierResolver.ResolveIngredientTier(cfg))
+          .Append(']');
+    }
+
+    private static void Warn(string step, Exception e) =>
+        CookQueuePlugin.Log.LogWarning("[CookQueue.SelfTest] " + step + " 点检异常: " + e.Message);
 
     private static string FakeName(long instanceId) =>
         FakeItemNames.TryGetValue(instanceId, out var name) ? name : null;

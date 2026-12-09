@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using GameCore.HotUpdate;
+
+namespace SurvivalLog.CookQueue;
+
+public enum PickFail
+{
+    None = 0,
+    Shortage,
+    BigStack,
+}
+
+internal static class IngredientPicker
+{
+    private const string TagMissingText = "符合标签的食材";
+
+    public static bool StoveAllows(int recipeId, Config_FurnitureCook cookCfg)
+    {
+        var allowed = cookCfg?.AllowedRecipes;
+        if (allowed == null) return false;
+        for (int i = 0; i < allowed.Count; i++)
+            if (allowed[i] == recipeId)
+                return NeedCount(recipeId) <= cookCfg.MaxFoodCount;
+        return false;
+    }
+
+    public static int NeedCount(int recipeId) => NeedCount(RecipeCfg(recipeId));
+
+    public static int[] AllowedRecipes(Config_FurnitureCook cookCfg)
+    {
+        var ids = new List<int>();
+        var allowed = cookCfg?.AllowedRecipes;
+        var dict = IngredientPool.CM()?._Config_CookingRecipe_Dict;
+        if (allowed == null || dict == null) return ids.ToArray();
+        var whitelist = new HashSet<int>();
+        for (int i = 0; i < allowed.Count; i++) whitelist.Add(allowed[i]);
+        foreach (var kv in dict)
+        {
+            if (kv.Value == null || !whitelist.Contains(kv.Key)) continue;
+            if (NeedCount(kv.Value) <= cookCfg.MaxFoodCount) ids.Add(kv.Key);
+        }
+        ids.Sort();
+        return ids.ToArray();
+    }
+
+    public static List<List<long>> Pick(int recipeId, int portions, HashSet<long> exclude, out PickFail fail, out string missingText)
+    {
+        var recipe = RecipeCfg(recipeId);
+        var specific = CopyIds(recipe?.SpecificItems);
+        var tags = CopyIds(recipe?.TagCombo);
+        if (specific.Count + tags.Count == 0)
+        {
+            fail = PickFail.Shortage;
+            missingText = "";
+            return new List<List<long>>();
+        }
+        return Group(IngredientPool.Collect(exclude), specific, tags, recipe.Tier, portions, ConfigName, out fail, out missingText);
+    }
+
+    public static List<long> CollectOwners() => IngredientPool.StorageOwners();
+
+    public static string ItemName(long instanceId)
+    {
+        try
+        {
+            var item = IngredientPool.IM()?.GetItemData(instanceId);
+            return item == null ? null : ConfigName(item.ItemConfigId);
+        }
+        catch { return null; }
+    }
+
+    internal static List<List<long>> Group(
+        List<IngredientCandidate> table,
+        List<int> specific,
+        List<int> tags,
+        int recipeTier,
+        int portions,
+        Func<int, string> configName,
+        out PickFail fail,
+        out string missingText)
+    {
+        var groups = new List<List<long>>(portions);
+        var used = new HashSet<long>();
+        var missing = new List<int>();
+        bool missingTag = false, bigStack = false;
+        for (int p = 0; p < portions; p++)
+        {
+            var group = new List<long>(specific.Count + tags.Count);
+            for (int i = 0; i < specific.Count; i++)
+            {
+                if (Take(table, used, specific[i], false, recipeTier, group)) continue;
+                if (!missing.Contains(specific[i])) missing.Add(specific[i]);
+                bigStack |= HasStack(table, specific[i], false, recipeTier);
+            }
+            for (int i = 0; i < tags.Count; i++)
+            {
+                if (Take(table, used, tags[i], true, recipeTier, group)) continue;
+                missingTag = true;
+                bigStack |= HasStack(table, tags[i], true, recipeTier);
+            }
+            groups.Add(group);
+        }
+        missingText = MissingText(missing, missingTag, configName);
+        if (missing.Count == 0 && !missingTag)
+        {
+            fail = PickFail.None;
+            return groups;
+        }
+        fail = bigStack ? PickFail.BigStack : PickFail.Shortage;
+        return new List<List<long>>();
+    }
+
+    private static bool Take(List<IngredientCandidate> table, HashSet<long> used, int key, bool byTag, int recipeTier, List<long> group)
+    {
+        int best = -1;
+        for (int i = 0; i < table.Count; i++)
+        {
+            var c = table[i];
+            if (c.Count != 1 || used.Contains(c.Id) || !Matches(c, key, byTag, recipeTier)) continue;
+            if (best < 0 || RanksBefore(c, table[best], byTag, recipeTier)) best = i;
+        }
+        if (best < 0) return false;
+        used.Add(table[best].Id);
+        group.Add(table[best].Id);
+        return true;
+    }
+
+    private static bool HasStack(List<IngredientCandidate> table, int key, bool byTag, int recipeTier)
+    {
+        for (int i = 0; i < table.Count; i++)
+            if (table[i].Count > 1 && Matches(table[i], key, byTag, recipeTier)) return true;
+        return false;
+    }
+
+    private static bool Matches(IngredientCandidate c, int key, bool byTag, int recipeTier) =>
+        byTag ? c.SubCategory == key && (recipeTier == 0 || c.Tier >= recipeTier) : c.ConfigId == key;
+
+    private static bool RanksBefore(IngredientCandidate a, IngredientCandidate b, bool byTag, int recipeTier)
+    {
+        if (byTag && recipeTier != 0 && a.Tier != b.Tier) return a.Tier < b.Tier;
+        if ((a.TimeLeft > 0) != (b.TimeLeft > 0)) return a.TimeLeft > 0;
+        return a.TimeLeft > 0 && a.TimeLeft < b.TimeLeft;
+    }
+
+    private static string MissingText(List<int> missing, bool missingTag, Func<int, string> configName)
+    {
+        var parts = new List<string>();
+        foreach (var configId in missing)
+        {
+            var name = configName(configId);
+            if (!string.IsNullOrEmpty(name)) parts.Add(name);
+        }
+        if (missingTag) parts.Add(TagMissingText);
+        return string.Join("、", parts);
+    }
+
+    private static Config_CookingRecipe RecipeCfg(int recipeId) =>
+        IngredientPool.CM()?.Get_Config_CookingRecipe(recipeId);
+
+    private static int NeedCount(Config_CookingRecipe recipe) =>
+        Count(recipe?.SpecificItems) + Count(recipe?.TagCombo);
+
+    private static int Count(Il2CppSystem.Collections.Generic.List<int> ids) => ids?.Count ?? 0;
+
+    private static List<int> CopyIds(Il2CppSystem.Collections.Generic.List<int> ids)
+    {
+        var copy = new List<int>();
+        if (ids == null) return copy;
+        for (int i = 0; i < ids.Count; i++) copy.Add(ids[i]);
+        return copy;
+    }
+
+    private static string ConfigName(int configId)
+    {
+        Config_Item cfg = null;
+        try { cfg = IngredientPool.CM()?.Get_Config_Item(configId); } catch { }
+        if (cfg == null) return null;
+        var name = cfg.ItemName_Local;
+        return string.IsNullOrEmpty(name) ? cfg.ItemName : name;
+    }
+}

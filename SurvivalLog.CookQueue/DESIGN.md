@@ -28,7 +28,9 @@
 |---|---|
 | CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 目前只调临时的 `SelfTestHarness.Tick()` |
 | QueueState.cs | 数据模型与快照：任务、灶台队列、灶台即时状态、记账并集、`SnapshotJson`（§4）；纯托管对象，不碰游戏对象 |
-| SelfTestHarness.cs | 临时点检入口，Task 8 整个文件删掉（§5） |
+| IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类，`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
+| IngredientPool.cs | 取料池（§5.1、§5.2）：容器枚举与排除名单（5 秒缓存）、物品准入过滤、产出托管候选表；游戏单例从这里取 |
+| SelfTestHarness.cs | 临时点检入口，Task 8 整个文件删掉（§6） |
 
 ## 4. 数据模型（QueueState.cs）
 
@@ -77,8 +79,84 @@
 
 灶台在 `Stoves` 里不存在时：`pause` 空串、`resume` false、`done` 0、`allowed` 和 `tasks` 空数组，`stove` 和 `supported` 照抄 `view`。
 
-## 5. 临时点检入口（开发期，Task 8 删）
+## 5. 选料器（IngredientPicker.cs、IngredientPool.cs）
+
+按官方口径，从家里的食材里给一份菜谱挑出具体用哪几件。只挑选：不搬东西、不登记账本、不改任何游戏状态，记账由调用方做。
+调用方入队时传 `exclude = QueueState.ReservedItemIds`，只在没被记账的食材里选。
+
+| 成员（`IngredientPicker`，都是静态方法） | 说明 |
+|---|---|
+| `enum PickFail` | `None = 0`、`Shortage`、`BigStack`，见 §5.4 |
+| `Pick(recipeId, portions, exclude, out fail, out missingText)` | 成功返回 `portions` 组，每组是该份要用的实例 id，顺序照菜谱需求；失败返回空表并给 `fail`、`missingText` |
+| `StoveAllows(recipeId, cookCfg)` | `cookCfg.AllowedRecipes` 含该 id，且 `NeedCount(recipeId) <= cookCfg.MaxFoodCount`；`cookCfg` 或名单为空是 false |
+| `NeedCount(recipeId)` | `SpecificItems.Count + TagCombo.Count`；菜谱查不到是 0 |
+| `AllowedRecipes(cookCfg)` | 遍历 `ConfigManager._Config_CookingRecipe_Dict`，留下 `StoveAllows` 为真的，按 id 升序返回 `int[]` |
+| `CollectOwners()` | 取料池的容器清单，转调 `IngredientPool.StorageOwners()` |
+| `ItemName(instanceId)` | 物品的本地化名（为空退回原名）；物品或配置查不到返回 null |
+
+### 5.1 取料池与排除名单（IngredientPool.StorageOwners）
+
+顺序：队长背包（`ActionDispatcher.GetLeadingRoleAgentId()`，每次现取）→ `AgentManager.GetFurnituresWithBag(GetHomeMapId(), true, false, false)` 枚举到的家具里 `Config_Furniture.BagId > 0` 的，按枚举顺序。
+
+命中任何一条就不收：
+
+| 条件 | 名单 / 取值 |
+|---|---|
+| `Config_Furniture.BagId` 在功能包名单里 | 1008、1009、1010、2003、3001、1050、1060、1014、10001、10004、5001–5009、5011、5014、5015、5017、5020、115004（无人机货舱与中控台、备料格、材料堆、围栏、吊篮、门窗床、垃圾桶、厨房电器、老鼠笼、粉碎机、口粮压制机、暖房工程台、酿酒桶） |
+| `Furniture.AgentConfigId` 在功能家具名单里 | 313、80033、80164、1024–1028、42033、66196、330、384、389、9126（自制工具台、载具、染料桶、材料堆） |
+| `Config_Furniture.CookFurnitureID > 0` | 烹饪家电 |
+| `CompostConfig.IsCompostBin(AgentConfigId)` 为真 | 堆肥箱；这个方法声明在 `CompostConfig` 上，不在 `ItemManager` 上 |
+
+名单来自制作队列 `MaterialPicker` 和 CabinetEverywhere 的实证清单。灶台台面一律不进池：台面的主人就是灶台家具实例，灶台家具的包（5001–5006、5011）在功能包名单里，`CookFurnitureID > 0` 再兜一层。
+
+家具清单缓存 5 秒（`Time.unscaledTime`），队长背包不受缓存影响；每次返回新表，调用方改不到缓存。扫描抛异常时打一条 `[CookQueue.Pool]` 告警，这一轮按中断前已收集到的部分清单算。选料器其余路径不打日志。
+
+### 5.2 准入条件（IngredientPool.Collect）
+
+逐个容器读物品（`ItemManager.GetItemDataList(owner)`），下面的条件全部满足才进候选表：
+
+- 官方填装同款（`IsCookableIngredient`）：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`（大件要先切割）、`ItemData.Locked == false`。
+- 没变质：`OriginalTimeLeft > 0 && TimeLeft <= 0`（有过保质期但剩余不大于 0）不选。官方填装不看这一条，是队列自己加的；属于推断，实机点检第 ⑤ 项核实。
+- id 不在 `exclude` 里。
+
+`ItemCount` 不在这一步过滤：`ItemCount == 1` 的可以被选中，`ItemCount > 1` 的只用来判 `BigStack`（§5.4）。
+
+物品的静态属性（`Category`、`CanCook`、`CutProductId`、`SubCategory`、档位）按 configId 缓存在托管字典里，重选频繁时不反复查表。
+产出的候选表是托管结构 `IngredientCandidate`（`Id`、`ConfigId`、`SubCategory`、`Tier`、`TimeLeft`、`Count`），顺序就是取料池的顺序。游戏对象只在取料池这一层出现，Il2Cpp 的列表和字典不长期持有。
+
+### 5.3 固定菜谱与标签菜谱（IngredientPicker.Group）
+
+分组是不碰游戏对象的纯函数：输入候选表、菜谱的 `SpecificItems` 和 `TagCombo`、菜谱 `Tier`、份数，输出分组。一份一份、一个需求一个需求地取，每取走一件就标记，所以同一份里、各份之间都不会重复用同一件。
+
+- **固定菜谱**（`SpecificItems` 非空）：每一项取 1 件 `ItemConfigId` 相等的实例，不看档位。
+- **标签菜谱**（`TagCombo` 非空）：每一项取 1 件 `SubCategory` 等于该标签的实例，同一个标签出现几次就取几件不同的。档位 = `(int)CookingTierResolver.ResolveIngredientTier(cfg)`，NA = 0、High = 1、Mid = 2、Low = 3。
+  - 菜谱 `Tier` 不是 0：只取档位编号 ≥ `Tier` 的，也就是同档，再逐级往下（2 档菜谱是 Mid 用完用 Low）；编号更小的高档不取，NA 也不要。对齐官方「先同档，再更低档，不取更高档」。
+  - 菜谱 `Tier` 是 0：不限档。
+
+同类候选的先后，先比较的优先：
+
+1. 标签菜谱且 `Tier` 不是 0：档位编号小的优先。
+2. 剩余保质期（`TimeLeft`）大于 0 的排在 `TimeLeft <= 0` 的前面（`TimeLeft <= 0` 当作不坏）；都大于 0 时剩余小的优先。
+3. 前两条都分不出：按候选表顺序，也就是先背包、再家具枚举顺序。
+
+固定菜谱只用后两条。
+
+### 5.4 失败分类
+
+| `fail` | 条件 |
+|---|---|
+| `None` | 每一份的每个需求都取到了 |
+| `BigStack` | 有需求取不到，且其中至少一个需求在池里有着对的东西，只是都是 `ItemCount > 1` 的堆（对标签需求，这堆的档位还要合规） |
+| `Shortage` | 其它取不到的情况。菜谱查不到、或菜谱一个需求都没有（比如 100 黑暗料理），也按 `Shortage` 返回空表，不给空组 |
+
+`missingText`：固定需求写食材名，顿号连接，同名只写一次，先缺的排前面；标签需求写「符合标签的食材」。
+
+按简报的字面，`StoveAllows` 没有排除 100 黑暗料理：表快照里各普通灶台的 `AllowedRecipes` 都含它，而它的需求件数是 0。`Pick` 对它返回 `Shortage`，所以排不进去。
+
+## 6. 临时点检入口（开发期，Task 8 删）
 
 - 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
-- `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；每个进程只触发一次。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`。
-- Task 2 的步骤：建 3 条假任务（cooking / queued / blocked，菜名带中文、引号、反斜杠）挂到假灶台 id -1 上，调一次 `SnapshotJson`，打一行 `[CookQueue.SelfTest] 快照: {...}`，再把假灶台从 `Stoves` 里删掉。只打日志，不改任何游戏状态。
+- `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；每个进程只触发一次。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。
+- Task 2 的步骤：建 3 条假任务（cooking / queued / blocked，菜名带中文、引号、反斜杠）挂到假灶台 id -1 上，调一次 `SnapshotJson`，打一行 `[CookQueue.SelfTest] 快照: {...}`。
+- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：从 `_Config_CookingRecipe_Dict` 里按 id 升序找第一个 `SpecificItems` 非空的菜谱和第一个 `TagCombo` 非空的菜谱，各跑一次 `Pick(recipeId, 2, new HashSet<long>(), …)`。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
+- 两轮步骤都只读游戏数据、只打日志，不改任何游戏状态；最后把假灶台从 `Stoves` 里删掉。
