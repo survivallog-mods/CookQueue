@@ -14,8 +14,8 @@
 
 - 引用路径：`E:\SteamLibrary\steamapps\common\Survival Log\BepInEx\{core,interop}\`（csproj HintPath 照抄 `CraftQueue/SurvivalLog.CraftQueue/SurvivalLog.CraftQueue.csproj`）。本 mod 不需要 `0Harmony`。
 - csproj：`net6.0`、`AssemblyName` 和 `RootNamespace` 都是 `SurvivalLog.CookQueue`、`Nullable=disable`、`DebugType=embedded`。`<Version>` 由作者定，计划里只占位。
-- 插件标识：Guid `com.local.survivallog.cookqueue`，Name `CookQueue`，ModCenter 显示名「烹饪队列」，mcSpec 2。
-- 正式配置只有一键 `[General] Enabled`（默认 true；false = 不注册帧循环且零日志零行为）。开发期 Task 5–7 临时加一个点检入口 `[Dev] SelfTestRecipe`，Task 8 删掉。
+- 插件标识：Guid `com.local.survivallog.cookqueue`，Name `CookQueue`，ModCenter 显示名「烹饪队列」。清单用 mcSpec 3（套件现行约定：不写 `id` / `en` / `suite`，GUID 取插件元数据）。
+- 正式配置只有一键 `[General] Enabled`（默认 true；false = 不注册帧循环、零行为，只打一条 `Enabled=false` 的日志，和制作队列一致）。开发期 Task 5–7 临时加一个点检入口 `[Dev] SelfTestRecipe`，Task 8 删掉。
 - 红线（spec §2 反目标、§6）：不改存档、不改游戏文件、不动官方前台烹饪；不在官方回调和 Reducer 里改数据；队列和账本只在内存。
 - 行数上限：每个 C# 模块 ≤500 行，工具模块 ≤300 行。单文件单职责。
 - 取证基线 gamekb `2026-12-05_27111138`。计划里点名的私有成员都靠 interop 直调（套件已有先例），收尾任务统一登记 `moddeps.json`。
@@ -50,11 +50,11 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 - Produces: `internal sealed class QueueTicker : MonoBehaviour`，`public void Update()`。本任务里是空壳；Task 5、Task 6 分别往里加 `StoveRunner.FastPoll()` 和 `CookQueueUi.FastPoll()`
 
 - [ ] **Step 1: 建 csproj**——照抄制作队列的 csproj，去掉 `0Harmony` 引用，改程序集名和命名空间，`<Version>` 占位 `0.1.0`；`EmbeddedResource` 本任务只有 `modcenter.json`
-- [ ] **Step 2: 建 modcenter.json**——mcSpec 2、`suite: true`、`id` 同 Guid、`display`「烹饪队列」、`en`「CookQueue」、`summary` 一句话（烹饪任务排队后台执行，成品自动进背包）、`usage` 两段（「怎么用」三条、「提示」三条，内容取 spec §2 和原型横幅）、`groups: []`
+- [ ] **Step 2: 建 modcenter.json**——mcSpec 3，UTF-8 无 BOM，不写 `id` / `en` / `suite`；`display`「烹饪队列」、`summary` 一句话（烹饪任务排队后台执行，成品自动进背包）、`usage` 两段（「怎么用」三条、「提示」三条，内容取 spec §2 和原型横幅）、`groups: []`
 - [ ] **Step 3: 建 CookQueuePlugin.cs**——`Load()`：绑定 `CfgEnabled` → 赋 `Log` → `Enabled` 为 true 时 `ClassInjector.RegisterTypeInIl2Cpp<QueueTicker>()` 并挂到常驻 GameObject 上 → 打一条 `[CookQueue] ticker ready`；`Enabled` 为 false 时打一条后直接返回
 - [ ] **Step 4: 建 DESIGN.md**——功能定位一段、机制链四行（spec §5.4–§5.8 各一行）、指向 spec 和两份 ADR；CHANGELOG.md 空壳
 - [ ] **Step 5: 构建**——命令见 Global Constraints，Expected: 退出码 0，0 error
-- [ ] **Step 6: 实机点检**——dll 放进游戏 `BepInEx/plugins/`，启动进存档：日志有 `[CookQueue] ticker ready`；把 Enabled 改成 false 再启动：没有任何 `[CookQueue]` 开头的日志
+- [ ] **Step 6: 实机点检**——dll 放进游戏 `BepInEx/plugins/`，启动进存档：日志有 `[CookQueue] ticker ready`；把 Enabled 改成 false 再启动：除了一行 `[CookQueue] Enabled=false，本会话不加载` 之外，没有任何 `[CookQueue]` 开头的日志
 - [ ] **Step 7: Commit** `feat：CookQueue 项目骨架（插件壳+ModCenter 清单）`
 
 ### Task 2: 队列模型与快照
