@@ -96,13 +96,13 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
     - `string ItemName(long instanceId)`
 - `Pick` 不改任何游戏状态，也不登记账本，登记由调用方做。成功时返回 `portions` 组，每组是该份要用的实例 id；失败时返回空表并给 `fail`、`missingText`。
 
-- [ ] **Step 1: 实现取料池**——`CollectOwners()` 顺序：`ActionDispatcher.GetLeadingRoleAgentId()` → `AgentManager.GetFurnituresWithBag(am.GetHomeMapId(), true, false, false)` 里 `Config_Furniture.BagId > 0` 的家具，功能包和功能家具的排除名单照抄制作队列的 `MaterialPicker`；5 秒缓存。灶台台面一律不进池
-- [ ] **Step 2: 实现准入过滤**——物品可选的条件：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`、`ItemData.Locked == false`、`ItemCount == 1`，且 id 不在 `exclude` 里、没被本次 `Pick` 的其它需求占用
+- [ ] **Step 1: 实现取料池**——`CollectOwners()` 顺序：`ActionDispatcher.GetLeadingRoleAgentId()` → `AgentManager.GetFurnituresWithBag(am.GetHomeMapId(), true, false, false)` 里 `Config_Furniture.BagId > 0` 的家具，再排除非储物的功能包和功能家具：`BagId` 在 {1008, 1009, 1010, 2003, 3001, 1050, 1060, 1014, 10001, 10004, 5001–5009, 5011, 5014, 5015, 5017, 5020, 115004} 里的不收；`Furniture.AgentConfigId` 在 {313, 80033, 80164, 1024–1028, 42033, 66196, 330, 384, 389, 9126} 里的不收；`Config_Furniture.CookFurnitureID > 0` 的（烹饪家电）不收；`ItemManager.IsCompostBin(AgentConfigId)` 为真的（堆肥箱）不收。名单来自制作队列的 `MaterialPicker` 和 CabinetEverywhere 的实证清单；5 秒缓存。灶台台面一律不进池
+- [ ] **Step 2: 实现准入过滤**——物品可选的条件：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`、`ItemData.Locked == false`、`ItemCount == 1`、没变质（`ItemData.OriginalTimeLeft > 0 && ItemData.TimeLeft <= 0` 是有过保质期但已过期，不选——这条是推断，点检第 ⑤ 项核实），且 id 不在 `exclude` 里、没被本次 `Pick` 的其它需求占用
 - [ ] **Step 3: 实现固定菜谱选料**——`Config_CookingRecipe.SpecificItems` 每一项取 1 件 `ItemConfigId` 相等的实例；同类候选里 `ItemData.TimeLeft` 小的优先（`TimeLeft <= 0` 当作不坏，排最后）
 - [ ] **Step 4: 实现标签菜谱选料**——`TagCombo` 每一项取 1 件 `Config_Item.SubCategory` 等于该标签的实例。食材档位 = `(int)CookingTierResolver.ResolveIngredientTier(cfg)`（NA=0、High=1、Mid=2、Low=3）。菜谱 `Tier` 不是 0 时只取档位编号 ≥ `Tier` 的（先同档，再更低档，不取更高档，NA 也不要）；`Tier` 是 0 时不限档。同一档里 `TimeLeft` 小的优先
 - [ ] **Step 5: 实现失败分类和辅助方法**——某个需求没有可选实例：池里有对的东西但都是 `ItemCount > 1` 的堆 → `BigStack`；否则 `Shortage`。`missingText`：固定需求写食材名（顿号连接），标签需求写「符合标签的食材」。`NeedCount` = `SpecificItems.Count + TagCombo.Count`。`StoveAllows` = `cookCfg.AllowedRecipes` 含该 id 且 `NeedCount <= cookCfg.MaxFoodCount`。`AllowedRecipes` 遍历 `ConfigManager._Config_CookingRecipe_Dict` 过滤后按 id 升序
 - [ ] **Step 6: 构建**——Expected: 退出码 0
-- [ ] **Step 7: 实机点检**——`QueueTicker.Update` 里临时加：烹饪界面第一次打开时，对一个固定菜谱和一个标签菜谱各跑一次 `Pick(…, 2, new HashSet<long>(), …)`，打印选中的物品名、所在容器、`TimeLeft`、档位。Expected：①固定菜谱选出的两份互不重复，快坏的排在前面；②标签菜谱选出的都是同档或更低档，没有更高档；③把其中一种食材全拿走再开界面 → `Shortage`、`missingText` 正确；④池里只留一堆 3 个的同种食材 → `BigStack`（Review Focus 5）。点检后删掉临时代码
+- [ ] **Step 7: 实机点检**——`QueueTicker.Update` 里临时加：烹饪界面第一次打开时，对一个固定菜谱和一个标签菜谱各跑一次 `Pick(…, 2, new HashSet<long>(), …)`，打印选中的物品名、所在容器、`TimeLeft`、档位。Expected：①固定菜谱选出的两份互不重复，快坏的排在前面；②标签菜谱选出的都是同档或更低档，没有更高档；③把其中一种食材全拿走再开界面 → `Shortage`、`missingText` 正确；④池里只留一堆 3 个的同种食材 → `BigStack`（Review Focus 5）；⑤柜子里放一件已过期的食材 → 它没被选中。点检后删掉临时代码
 - [ ] **Step 8: Commit** `feat：选料器（官方口径+记账排除+档位规则）`
 
 ### Task 4: 灶台接口封装
