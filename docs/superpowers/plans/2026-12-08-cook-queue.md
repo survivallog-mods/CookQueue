@@ -209,15 +209,26 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 - [ ] **Step 4: 构建 + 实机点检**——Expected：①菜谱列 390 像素，菜名和食材完整显示，10 格背包和 12 格背包（开着 CabinetEverywhere 的统一柜宽）各看一次，整页没有被缩小；②合并条目展开后每个变体行有排队按钮，入队的是点的那一条；③开着界面排队 → 锅立刻开火、世界在跑；④关界面后继续做；⑤开着界面出锅不弹「烹饪完成！」；⑥面板取消两路径、手动停止后的暂停条和「继续」；⑦开着火锅灶台、口粮压制机的界面时没有任何注入元素，菜谱列是官方宽度；从普通灶台切到火锅灶台后之前的元素被撤掉
 - [ ] **Step 5: Commit** `feat：烹饪页注入（加宽菜谱列/排队按钮/队列面板）`
 
-### Task 7: 全链路回归
+### Task 7: 全链路回归修正
+
+实机点检（2026-12-12，构建 75e5a29）暴露的问题在这里修正。作者裁定：取食材和官方填装保持一致——「填装可以，排队就可以」。
 
 **Files:**
-- Modify: `SurvivalLog.CookQueue/DESIGN.md`（回填点检结论）
+- Modify: `SurvivalLog.CookQueue/IngredientPool.cs`（取料池改用烹饪页签；删过期规则和两份排除名单）
+- Modify: `SurvivalLog.CookQueue/IngredientPicker.cs`（排序口径、失败诊断）
+- Modify: `SurvivalLog.CookQueue/QueueCommands.cs`（入队失败写一行日志）
+- Modify: `SurvivalLog.CookQueue/SelfTestHarness.cs`（跟进只在有成品时才领取）
+- Modify: `SurvivalLog.CookQueue/DESIGN.md`、`CHANGELOG.md`、`ReleaseREADME.md`（回填点检结论；删掉「变质食材不选」的句子）
+- Modify: `E:\Game\Mod\survivallog-mods\suite\tools\gamekb\moddeps.json`（只改 `CookQueue` 条目：登记新依赖，去掉不再用的）
 
-- [ ] **Step 1: 对照 spec §2「目标」逐条实机过一遍**——每条在 `DESIGN.md` 的迭代清单里记一行结论和日期
-- [ ] **Step 2: 世界暂停专项**——①队列在制时打开烹饪界面 → 世界恢复运行；②开着界面排队开火 → 世界在跑；③关掉界面后世界仍在跑；④愿望、结算、制作完成弹窗造成的暂停不被误恢复（这几种场景各触发一次，队列没有多调恢复）
-- [ ] **Step 3: 生命周期专项**——切档、读档后队列清空、食材都在原位；卸载 dll 后官方烹饪一切照常；Enabled=false 零行为
-- [ ] **Step 4: Commit**（有修改才提交）`fix：全链路回归修正`
+- [ ] **Step 0: 先核实再动手**——反汇编核实官方填装从哪些容器取料（`Reducer_Web_Cooking` 的 `GetExactFillOwners`、`GetOtherUnlockedTabOwners`、`SelectUnlockedItemsByConfigId`、`AddOtherTabsToExactCounts`，以及 `RA_Open` 怎么建 `BagTabs`）：页签里会不会有灶台台面、`Locked` 的含义、填装是不是只认没锁的页签
+- [ ] **Step 1: 选料对齐官方填装**——①删掉「已变质不选」（`IngredientPool.TryRead`），保质期只用来排先后；②取料池 = 烹饪界面上没锁的页签（`State_Web_Cooking.BagTabs` 里每一项的 `OwnerId`，跳过 `Locked` 的），烹饪界面开着时刷新快照，没有快照时只有队长背包；删掉 `NonStorageBagIds`、`NonStorageFurnitureIds`、家具枚举和堆肥箱判定。准入条件只剩官方 `IsCookableIngredient` 那三条
+- [ ] **Step 2: 入队失败写一行日志**——菜谱、灶台、缺什么、取料池有几个容器，以及这个需求上「已被队列占用 / 已锁定 / 堆叠 / 档位不符 / 不在取料池」各多少件
+- [ ] **Step 3: 自检脚本**——`FollowUp` 只在 `HasPendingProduct` 为真时领取
+- [ ] **Step 4: 两处异常的调查**——①上一份出锅后紧接着派发的下一份被判「食材被取走」：核实关闭官方成品窗（`closeModal`）或官方的结果流程会不会再触发一次领取（`RA_PushResultData`、`RA_PickDish`、`DoCookingProductPickup`），把新下锅的那份收走；是就修。②烹饪界面刚打开的那一秒官方会不会清台面、停火（自检手动开的那一锅被停掉）；对队列有没有影响，有就修
+- [ ] **Step 5: 构建 + 部署 + 作者复测**——控制者部署，作者重测：之前报「食材不足」的那道菜现在能排队并出锅；过期食材能排队；柜子里的食材能排队；成品窗不再引起「食材被取走」
+- [ ] **Step 6: 实机回归**（作者）——①对照 spec §2「目标」逐条过一遍，每条在 `DESIGN.md` 记一行结论和日期；②世界暂停专项：队列在制时打开烹饪界面 → 世界恢复运行、开着界面排队开火 → 世界在跑、关掉界面后世界仍在跑、愿望 / 结算 / 制作完成弹窗造成的暂停不被误恢复；③生命周期专项：切档、读档后队列清空、食材都在原位；卸载 dll 后官方烹饪一切照常；Enabled=false 零行为（后两项由控制者做）
+- [ ] **Step 7: Commit** `fix：选料对齐官方填装，去掉过期限制、取料池改用烹饪页签`
 
 ### Task 8a: 收尾整理（不依赖实机点检的部分，Task 7 之前就做）
 
