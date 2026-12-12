@@ -56,7 +56,7 @@ internal static class IngredientPicker
             missingText = "";
             return new List<List<long>>();
         }
-        return Group(IngredientPool.Collect(), specific, tags, recipe.Tier, portions, claimed, ConfigName, out fail, out missingText);
+        return Group(IngredientPool.Collect(), specific, tags, recipe.Tier, portions, claimed, ConfigName, TagName, out fail, out missingText);
     }
 
     public static List<long> CollectOwners() => IngredientPool.StorageOwners();
@@ -79,6 +79,7 @@ internal static class IngredientPicker
         int portions,
         IDictionary<long, int> claimed,
         Func<int, string> configName,
+        Func<int, string> tagName,
         out PickFail fail,
         out string missingText)
     {
@@ -91,7 +92,8 @@ internal static class IngredientPicker
         }
         var taken = new HashSet<long>();
         var missing = new List<int>();
-        bool missingTag = false, bigStack = false;
+        var missingTags = new List<int>();
+        bool bigStack = false;
         for (int p = 0; p < portions; p++)
         {
             taken.Clear();
@@ -105,13 +107,13 @@ internal static class IngredientPicker
             for (int i = 0; i < tags.Count; i++)
             {
                 if (Take(table, free, taken, tags[i], true, recipeTier, group)) continue;
-                missingTag = true;
+                if (!missingTags.Contains(tags[i])) missingTags.Add(tags[i]);
                 bigStack |= HasStack(table, tags[i], true, recipeTier);
             }
             groups.Add(group);
         }
-        missingText = MissingText(missing, missingTag, configName);
-        if (missing.Count == 0 && !missingTag)
+        missingText = MissingText(missing, missingTags, configName, tagName);
+        if (missing.Count == 0 && missingTags.Count == 0)
         {
             fail = PickFail.None;
             return groups;
@@ -162,7 +164,7 @@ internal static class IngredientPicker
         }
         for (int i = 0; i < tags.Count; i++)
         {
-            var why = Rule(table, used, tags[i], true, tier, claimed, TagMissingText + "(" + tags[i] + ")");
+            var why = Rule(table, used, tags[i], true, tier, claimed, TagName(tags[i]) + "(" + tags[i] + ")");
             if (why != null) parts.Add(OnBench(bench, tags[i], true, why));
         }
         return string.Join("；", parts);
@@ -187,7 +189,7 @@ internal static class IngredientPicker
             total++;
             if (!c.Cookable) { uncookable++; continue; }
             if (c.Locked) { locked++; continue; }
-            if (byTag && recipeTier != 0 && c.Tier < recipeTier) { tier++; continue; }
+            if (byTag && !TierOk(c.Tier, recipeTier)) { tier++; continue; }
             if (c.Count != 1) { stack++; continue; }
             int free = Math.Max(1, c.UseTimes) - (claimed != null && claimed.TryGetValue(c.Id, out var n) ? n : 0);
             if (free <= 0) { occupied++; continue; }
@@ -209,7 +211,9 @@ internal static class IngredientPicker
     }
 
     private static bool Matches(IngredientCandidate c, int key, bool byTag, int recipeTier) =>
-        byTag ? c.SubCategory == key && (recipeTier == 0 || c.Tier >= recipeTier) : c.ConfigId == key;
+        byTag ? c.SubCategory == key && TierOk(c.Tier, recipeTier) : c.ConfigId == key;
+
+    private static bool TierOk(int tier, int recipeTier) => recipeTier == 0 || tier == 0 || tier >= recipeTier;
 
     private static bool RanksBefore(IngredientCandidate a, IngredientCandidate b, bool byTag, int recipeTier)
     {
@@ -218,7 +222,7 @@ internal static class IngredientPicker
         return a.TimeLeft > 0 && a.TimeLeft < b.TimeLeft;
     }
 
-    private static string MissingText(List<int> missing, bool missingTag, Func<int, string> configName)
+    private static string MissingText(List<int> missing, List<int> missingTags, Func<int, string> configName, Func<int, string> tagName)
     {
         var parts = new List<string>();
         foreach (var configId in missing)
@@ -226,7 +230,7 @@ internal static class IngredientPicker
             var name = configName(configId);
             if (!string.IsNullOrEmpty(name)) parts.Add(name);
         }
-        if (missingTag) parts.Add(TagMissingText);
+        foreach (var sub in missingTags) parts.Add(tagName(sub));
         return string.Join("、", parts);
     }
 
@@ -253,5 +257,12 @@ internal static class IngredientPicker
         if (cfg == null) return null;
         var name = cfg.ItemName_Local;
         return string.IsNullOrEmpty(name) ? cfg.ItemName : name;
+    }
+
+    private static string TagName(int subCategory)
+    {
+        Config_ItemSubCategory cfg = null;
+        try { cfg = IngredientPool.CM()?.Get_Config_ItemSubCategory(subCategory); } catch { }
+        return cfg == null || string.IsNullOrEmpty(cfg.Name_Local) ? TagMissingText : cfg.Name_Local;
     }
 }
