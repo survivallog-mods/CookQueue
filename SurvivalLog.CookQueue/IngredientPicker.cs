@@ -15,7 +15,7 @@ public enum PickFail
 internal static class IngredientPicker
 {
     private const string TagMissingText = "符合标签的食材";
-    private const int DarkDishId = 100;
+    internal const int DarkDishId = 100;
 
     public static bool StoveAllows(int recipeId, Config_FurnitureCook cookCfg)
     {

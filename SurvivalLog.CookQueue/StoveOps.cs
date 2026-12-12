@@ -8,8 +8,6 @@ namespace SurvivalLog.CookQueue;
 
 internal static class StoveOps
 {
-    private const int DarkDishId = 100;
-
     public static Furniture FindStove(long furnitureId)
     {
         var am = IngredientPool.AM();
@@ -127,17 +125,12 @@ internal static class StoveOps
         try { EventDispatcherTools.NotifyInstance<CookingStartData>(f.InstanceId, EnumNotify_Cooking.CookingStart, data); }
         catch { }
         var comp = Comp(f);
-        dark = comp.MatchedRecipeId == DarkDishId;
+        dark = comp.MatchedRecipeId == IngredientPicker.DarkDishId;
         return !dark && comp.State == CookingState.Running;
     }
 
     public static void Stop(Furniture f) =>
         EventDispatcherTools.NotifyInstance(f.InstanceId, EnumNotify_Cooking.CookingStop);
-
-    public static bool CanCollect(Furniture f) =>
-        IngredientPool.IM().CanMoveAllInto(f.InstanceId, BagId());
-
-    public static void Collect(Furniture f) => f.DoCookingProductPickup();
 
     public static float NowHours()
     {
