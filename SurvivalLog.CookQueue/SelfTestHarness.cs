@@ -288,9 +288,15 @@ internal static class SelfTestHarness
                 _followStoveId = stoveId;
                 return;
             }
+            if (!pending)
+            {
+                CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 超过 300 秒仍未出锅（用时 " + elapsed.ToString("F1")
+                    + " 秒，State=" + comp.State + "）：没有待领成品，不领取");
+                return;
+            }
             bool can = StoveOps.CanCollect(stove);
-            CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 " + (pending ? "出锅" : "超过 300 秒仍未出锅")
-                + "（用时 " + elapsed.ToString("F1") + " 秒，State=" + comp.State + "）：CanCollect=" + can);
+            CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 出锅（用时 " + elapsed.ToString("F1")
+                + " 秒，State=" + comp.State + "）：CanCollect=" + can);
             if (!can) return;
             StoveOps.Collect(stove);
             CookQueuePlugin.Log.LogInfo("[CookQueue.SelfTest] 灶台 已领取，台面剩余 " + StoveOps.Bench(stove).Count + " 件");
