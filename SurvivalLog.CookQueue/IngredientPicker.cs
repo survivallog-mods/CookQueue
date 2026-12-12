@@ -145,6 +145,58 @@ internal static class IngredientPicker
 
     private static bool Admitted(IngredientCandidate c) => c.Cookable && !c.Locked;
 
+    internal static string Explain(int recipeId, IDictionary<long, int> claimed)
+    {
+        var recipe = RecipeCfg(recipeId);
+        var table = IngredientPool.Collect();
+        var used = new HashSet<long>();
+        var parts = new List<string>();
+        var specific = CopyIds(recipe?.SpecificItems);
+        var tags = CopyIds(recipe?.TagCombo);
+        for (int i = 0; i < specific.Count; i++)
+        {
+            var why = Rule(table, used, specific[i], false, recipe.Tier, claimed, ConfigName(specific[i]) ?? "食材" + specific[i]);
+            if (why != null) parts.Add(why);
+        }
+        for (int i = 0; i < tags.Count; i++)
+        {
+            var why = Rule(table, used, tags[i], true, recipe.Tier, claimed, TagMissingText + "(" + tags[i] + ")");
+            if (why != null) parts.Add(why);
+        }
+        return string.Join("；", parts);
+    }
+
+    private static string Rule(List<IngredientCandidate> table, HashSet<long> used, int key, bool byTag, int recipeTier, IDictionary<long, int> claimed, string name)
+    {
+        int occupied = 0, locked = 0, uncookable = 0, stack = 0, tier = 0, total = 0;
+        bool usable = false;
+        for (int i = 0; i < table.Count; i++)
+        {
+            var c = table[i];
+            if (byTag ? c.SubCategory != key : c.ConfigId != key) continue;
+            total++;
+            if (!c.Cookable) { uncookable++; continue; }
+            if (c.Locked) { locked++; continue; }
+            if (c.Count != 1) { stack++; continue; }
+            if (byTag && recipeTier != 0 && c.Tier < recipeTier) { tier++; continue; }
+            int free = Math.Max(1, c.UseTimes) - (claimed != null && claimed.TryGetValue(c.Id, out var n) ? n : 0);
+            if (free <= 0) { occupied++; continue; }
+            if (!usable && !used.Contains(c.Id))
+            {
+                usable = true;
+                used.Add(c.Id);
+            }
+        }
+        if (usable) return null;
+        if (total == 0) return name + "：取料池里没有";
+        var parts = new List<string>();
+        if (occupied > 0) parts.Add("已被队列占用 " + occupied + " 件");
+        if (locked > 0) parts.Add("已锁定 " + locked + " 件");
+        if (stack > 0) parts.Add("堆叠数不为 1 " + stack + " 件");
+        if (tier > 0) parts.Add("档位不符 " + tier + " 件");
+        if (uncookable > 0) parts.Add("配置上不可烹饪 " + uncookable + " 件");
+        return name + "：" + (parts.Count == 0 ? "可用的数量不够这份菜的需求" : string.Join("、", parts));
+    }
 
     private static bool Matches(IngredientCandidate c, int key, bool byTag, int recipeTier) =>
         byTag ? c.SubCategory == key && (recipeTier == 0 || c.Tier >= recipeTier) : c.ConfigId == key;

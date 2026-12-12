@@ -28,11 +28,11 @@
 |---|---|
 | CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 每帧依次调 `StoveRunner.FastPoll()`、`CookQueueUi.FastPoll()`，再调临时的 `SelfTestHarness.Tick()` |
 | QueueState.cs | 数据模型与快照：任务、灶台队列、灶台即时状态、记账并集、`SnapshotJson`（§4）；整队暂停「手动停止」的常量 `PauseManual` 也只在这里定义一次；纯托管对象，不碰游戏对象 |
-| IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类，`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
+| IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类、失败诊断（`Explain`），`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
 | IngredientPool.cs | 取料池（§5.1、§5.2）：烹饪页签快照（`RefreshTabs` / `ClearTabs`）、产出托管候选表；游戏单例从这里取 |
 | StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 领取 / 退回；只调官方接口并核验结果，不做队列逻辑、不打日志 |
 | StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾、手动停止、暂停与挂起、界面开关沿（界面开着时刷新取料池的页签快照，世界重建时清掉）；在制表、待领表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
-| QueueCommands.cs | 命令层（§7.2）：`Enqueue` / `Cancel` / `Resume` 的实现，占用次数（`Claimed`）、菜名、「缺：X」的拼接；不直接碰运行器的两张表，只经 `StoveRunner` 开的几个 internal 方法 |
+| QueueCommands.cs | 命令层（§7.2）：`Enqueue` / `Cancel` / `Resume` 的实现，占用次数（`Claimed`）、菜名、「缺：X」的拼接、入队失败日志；不直接碰运行器的两张表，只经 `StoveRunner` 开的几个 internal 方法 |
 | CookQueueUi.cs | 界面通道（§8）：发现 WebView、注入脚本、探活、取命令、推快照、给当前灶台填 `Allowed`；不含队列逻辑 |
 | cookqueue.core.js | 页面脚本的核心（§8）：页面协议、状态、找页面和绑定、挂载与撤除的骨架、两个页面函数的包装、命令队列、定时拍 |
 | cookqueue.rows.js | 页面脚本的菜谱行部分（§8）：行和变体容器的标记、「排队」按钮 |
@@ -101,6 +101,7 @@
 | `AllowedRecipes(cookCfg)` | 遍历 `ConfigManager._Config_CookingRecipe_Dict`，留下 `StoveAllows` 为真的，按 id 升序返回 `int[]` |
 | `CollectOwners()` | 取料池的容器清单，转调 `IngredientPool.StorageOwners()` |
 | `ItemName(instanceId)` | 物品的本地化名（为空退回原名）；物品或配置查不到返回 null |
+| `Explain(recipeId, claimed)` | 失败诊断（§5.4），入队失败时拼「每个需求各因为什么排除了几件」 |
 
 ### 5.1 取料池（IngredientPool.StorageOwners）
 
@@ -176,6 +177,17 @@
 
 100 黑暗料理不可排队：它不是一道菜，虽然表快照里各普通灶台的 `AllowedRecipes` 都含它、需求件数是 0。`StoveAllows` 对它恒为 false，`AllowedRecipes` 的结果里也不带它；`Pick` 对它返回 `Shortage`。
 
+**失败诊断**（`IngredientPicker.Explain(recipeId, claimed)`）：只在入队失败时由 `QueueCommands.Enqueue` 调（§7.2），重选、派发路径不调。它重新读一遍候选表，对菜谱的每个需求按出现顺序各判一次「这一份能不能取到」：能取到的需求不写，取到的那件记为已用（同一个需求出现两次时第二次要另一件）；取不到的写需求名（固定需求写食材名，标签需求写「符合标签的食材(<SubCategory>)」），后面跟池里匹配这个需求的物品各因为什么被排除，只写件数非零的。一件只归第一条命中的原因：
+
+| 顺序 | 文案 | 条件 |
+|---|---|---|
+| 1 | 配置上不可烹饪 | `Cookable` 为假 |
+| 2 | 已锁定 | `Locked` |
+| 3 | 堆叠数不为 1 | `Count != 1` |
+| 4 | 档位不符 | 标签需求、菜谱 `Tier != 0`、物品档位编号小于菜谱 `Tier` |
+| 5 | 已被队列占用 | 前四条都没命中，但 `max(1, UseTimes)` 减去 `claimed` 里它的占用次数不大于 0 |
+
+池里一件匹配的都没有时写「取料池里没有」；有匹配但可用件被同一份里前面的需求用掉了，写「可用的数量不够这份菜的需求」。「不在取料池」不统计（食材在灶台台面、上锁的页签、页签外的容器里都算这一类）：候选表只有取料池里的物品，要统计得扫全部容器。
 
 ## 6. 灶台接口（StoveOps.cs）
 
@@ -266,7 +278,13 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 - 灶台找不到、没有烹饪组件、不是普通模式（`CookMode != 0`）、`StoveAllows` 不通过 → 返回 false，「这个灶台做不了这道菜」。先过 `StoveAllows` 是因为 `Pick` 对无效菜谱只给 `Shortage` 加空的 `missingText`。
 - `Pick(recipeId, 1, claimed)`。`claimed` 是所有灶台上其它任务的占用次数：遍历每条任务的 `ReserveGroups`，同一个实例 id 每出现一次算占一次（多次使用的食材可以供好几份）。按全部灶台算，不按本灶台算：账本是全局的，同一个实例不能被两个灶台的队列各记一次。
-- 选不出来：`BigStack` → 「有食材是整堆的，先拆堆再排队」；`Shortage` → 「食材不足，无法加入」，`missingText` 非空时再接「（缺：X）」。
+- 选不出来：`BigStack` → 「有食材是整堆的，先拆堆再排队」；`Shortage` → 「食材不足，无法加入」，`missingText` 非空时再接「（缺：X）」。两种失败都写一行日志（`[CookQueue.Runner]`），成功时不写：
+
+  ```
+  入队失败 白米饭(4072)，灶台 0x1000023A6：食材不足，无法加入（缺：生态香米）；取料池 12 个容器；生态香米：已被队列占用 1 件、堆叠数不为 1 3 件
+  ```
+
+  冒号后是给玩家的那句文案（整堆时也带上「缺：X」），然后是取料池的容器数，最后是失败诊断（§5.4）。灶台名单外的菜谱被 `StoveAllows` 拒绝时不写这行日志。
 - 选出来了：这个灶台上有同菜谱的 `Queued` 任务就加 1 份、追加一组；否则新建任务（菜名取 `RecipeName_Local`，为空用 `RecipeName`；`IconId` = 菜谱 id，和 §4 的快照示例一致）。`SyncReservedIds()`，返回 true，「已加入烹饪队列：X（食材已记账，还在原处）」。食材不搬。
 
 **取消** `Cancel`：
@@ -342,7 +360,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 后四种不重试：「不认」「黑暗料理」同一组食材再送一次结果一样；「搬不上台面」是持续性的，重选一次食材也还是搬不上去，来回翻只会重复飘字；「拒绝开火」是停电以外的拒绝，原因不明。灶台找不到不在这里：它是整队暂停，不是任务挂起。
 
-暂停和挂起的飘字、日志只在状态变化时发：灶台从不暂停变成暂停（或换了暂停原因）发一次「队列已暂停：X」，任务从不挂起变成挂起（或换了挂起原因）发一次「有任务挂起：X」，各配一行日志；已经是同一原因的暂停或挂起就什么都不做。手动停止那一路是例外：它不另发暂停飘字，只发按结果选的那一条（§7.3）。日志前缀 `[CookQueue.Runner]`，关键流转各一行：入队、派发、出锅、收尾、取消、手动停止、进入暂停、暂停解除、挂起、挂起恢复、世界重建、补发 `OnResume`。
+暂停和挂起的飘字、日志只在状态变化时发：灶台从不暂停变成暂停（或换了暂停原因）发一次「队列已暂停：X」，任务从不挂起变成挂起（或换了挂起原因）发一次「有任务挂起：X」，各配一行日志；已经是同一原因的暂停或挂起就什么都不做。手动停止那一路是例外：它不另发暂停飘字，只发按结果选的那一条（§7.3）。日志前缀 `[CookQueue.Runner]`，关键流转各一行：入队、入队失败、派发、出锅、收尾、取消、手动停止、进入暂停、暂停解除、挂起、挂起恢复、世界重建、补发 `OnResume`。
 
 ### 7.5 界面开关沿与世界暂停
 

@@ -12,10 +12,15 @@ internal static class QueueCommands
         var comp = f == null ? null : StoveOps.Comp(f);
         var cfg = comp == null ? null : StoveOps.CookCfg(comp);
         if (cfg == null || cfg.CookMode != 0 || !IngredientPicker.StoveAllows(recipeId, cfg)) return false;
-        var groups = IngredientPicker.Pick(recipeId, 1, Claimed(null), out var fail, out var missing);
+        var claimed = Claimed(null);
+        var groups = IngredientPicker.Pick(recipeId, 1, claimed, out var fail, out var missing);
         if (groups.Count == 0)
         {
             msg = fail == PickFail.BigStack ? "有食材是整堆的，先拆堆再排队" : "食材不足，无法加入" + Lack(missing);
+            var why = IngredientPicker.Explain(recipeId, claimed);
+            StoveRunner.Info("入队失败 " + DishName(recipeId) + "(" + recipeId + ")，灶台 " + StoveRunner.Hex(furnitureId) + "：" + msg
+                + (fail == PickFail.BigStack ? Lack(missing) : "") + "；取料池 " + IngredientPicker.CollectOwners().Count + " 个容器"
+                + (why.Length > 0 ? "；" + why : ""));
             return false;
         }
         var stove = QueueState.Stove(furnitureId);
