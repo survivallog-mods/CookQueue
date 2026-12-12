@@ -9,7 +9,8 @@
 ## 1. 功能定位
 
 烹饪任务排队后台执行：菜谱书点「排队」入队，入队不搬食材、只记账，轮到哪份才取哪份；关界面继续做，
-队列直接给灶台发官方通知，成品自动进队长背包（背包满则暂停，不掉地上）。燃料不足、停电、缺食材、
+队列直接给灶台发官方通知，成品出锅后自动归置：先进标签规则匹配的容器（官方「一键归置」同款判定和排序），
+再进冰箱，再进队长背包，都放不下就丢在灶台脚下。燃料不足、停电、缺食材、
 台面被占用时挂起，恢复后自动继续；每个灶台一条队列、队列内串行。官方前台烹饪（填装、开始、停止、
 领取）零改动，与队列并行；只支持普通模式的灶台，不自动加燃料。
 红线：不改存档、不改游戏文件、不在官方回调和 Reducer 里改数据；队列和账本只在内存，读档即清空。
@@ -17,28 +18,28 @@
 ## 2. 机制链
 
 - 派发（spec §5.4）=0.5 秒节流轮询。前置条件：灶台还在、`CookingComponent.State == Idle`（硬条件，灶台收到开火通知不查忙闲）、台面为空、供热正常、记账食材还在。步骤：`ItemManager.OnCookingQuickMoveSilent` 搬上台面并核验 → `Furniture.ValidateClientRecipeIds` 复核（防黑暗料理）→ `EventDispatcherTools.NotifyInstance<CookingStartData>` 发官方开火通知（时长 = 菜谱 `CookTime` / 灶台 `SpeedRate`）→ 通知同步返回后读灶台，`State == Running` 且 `MatchedRecipeId == RecipeId` 才算成功。
-- 完成收尾（spec §5.5）=帧级检测在制灶台 `State` 回到 `Idle`，只认本队列派发的那一份。有待领成品时先 `ItemManager.CanMoveAllInto` 判背包，放得下才调官方 `Furniture.DoCookingProductPickup`，放不下整队挂起「背包已满」、成品留台面不掉地；食材缺了 = 被人取走，剩余本份食材退回背包并挂起；一件不少 = 玩家手动停止，走 §5.6。收尾 `Left--`，大于 0 回 Queued，等于 0 出队。
-- 取消与手动停止（spec §5.6）=面板取消：排队中 / 挂起的直接出队，食材没动过；正在做的二次确认 → 发官方 `CookingStop` 通知 → 等回 `Idle` → 台面本份食材退回背包 → 出队。玩家在官方界面点「取消烹饪」（队列这一锅在页面上显示的就是这个按钮，§7.7）：这一份取消，这个灶台的队列暂停并写明原因，面板点「继续」或关掉它的烹饪界面时恢复。
-- 挂起与恢复（spec §5.7）=整队暂停（燃料不足 / 停电 / 背包已满 / 台面被占用）条件解除自动继续；单任务挂起标红、不挡其它任务，每 2 秒最多试一次重新选料；「灶台不认这组食材」「判成黑暗料理」「食材搬不上台面」不自动重试；灶台找不到是整队暂停「灶台不可用」，不是任务挂起。轮询顺序（§7.1）：帧级完成检测 → 每 0.5 秒，每个灶台依次是 待领重试 → 恢复挂起 → 前置条件（含整队暂停）→ 派发。
+- 完成收尾（spec §5.5）=帧级检测在制灶台 `State` 回到 `Idle`，只认本队列派发的那一份。正常出锅时把台面上的东西记成留台物品（§7 的留台物品表）并当场收尾（`Left--`、`Done++`）；下一轮轮询先归置（§7.5）：带匹配标签的容器 → 冰箱 → 队长背包 → 丢灶台脚下，台面清空了才派发下一份。没有待领成品、属于这一份的食材一件不少 = 玩家手动停止，走 §5.6；食材缺了 = 被人取走，剩余本份食材退回背包并挂起。
+- 取消与手动停止（spec §5.6）=面板取消：排队中 / 挂起的直接出队，食材没动过；正在做的二次确认 → 发官方 `CookingStop` 通知 → 等回 `Idle` → 台面本份食材退回背包 → 出队。玩家在官方界面点「取消烹饪」（队列这一锅在页面上显示的就是这个按钮，§7.8）：这一份取消，这个灶台的队列暂停并写明原因，面板点「继续」或关掉它的烹饪界面时恢复。
+- 挂起与恢复（spec §5.7）=整队暂停（燃料不足 / 停电 / 台面被占用）条件解除自动继续；单任务挂起标红、不挡其它任务，每 2 秒最多试一次重新选料；「灶台不认这组食材」「判成黑暗料理」「食材搬不上台面」不自动重试；灶台找不到是整队暂停「灶台不可用」，不是任务挂起。轮询顺序（§7.1）：帧级完成检测 → 每 0.5 秒，每个灶台依次是 归置留台物品 → 恢复挂起 → 前置条件（含整队暂停）→ 派发。
 - 与官方界面并行（spec §5.8）=官方前台烹饪零改动，队列只在灶台空闲且台面空时派发；玩家手动用掉记账食材不拦截，那一份重选、选不齐挂起。打开烹饪界面会暂停世界，所以只在两个时刻补发官方 `ResumeBattleLogic`：界面从关变开且队列在制；队列在界面开着时刚开火。
 
 ## 3. 模块
 
 | 文件 | 职责 |
 |---|---|
-| CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 每帧依次调 `StoveRunner.FastPoll()`、`CookQueueUi.FastPoll()`，再调临时的 `SelfTestHarness.Tick()` |
+| CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 每帧依次调 `StoveRunner.FastPoll()`、`CookQueueUi.FastPoll()` |
 | QueueState.cs | 数据模型与快照：任务、灶台队列、灶台即时状态、记账并集、`SnapshotJson`（§4）；整队暂停「手动停止」的常量 `PauseManual` 也只在这里定义一次；纯托管对象，不碰游戏对象 |
-| IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类、失败诊断（`Explain`，顺带数灶台台面），`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
+| IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类、失败诊断（`Explain`，顺带数灶台台面），`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName` / `Queueable`；分组是不碰游戏对象的纯函数 |
 | IngredientPool.cs | 取料池（§5.1、§5.2）：取料池的容器清单（界面开着就现读页签并留作快照，`StorageOwners` / `ClearTabs`）、产出托管候选表；游戏单例从这里取 |
-| StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 领取 / 退回；只调官方接口并核验结果，不做队列逻辑、不打日志 |
-| StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾（被打断时打一行诊断）、手动停止、暂停与挂起、界面开关沿；世界重建时连取料池的页签快照一起清；在制表、待领表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
-| QueueCommands.cs | 命令层（§7.2）：`Enqueue` / `Cancel` / `Resume` 的实现，占用次数（`Claimed`）、菜名、「缺：X」的拼接、入队失败日志；不直接碰运行器的两张表，只经 `StoveRunner` 开的几个 internal 方法 |
-| CookingUiSync.cs | 官方界面的状态同步（§7.7）：队列派发成功后告诉烹饪界面「在烹饪」，队列自己停掉在做的那一份后清回去；只调官方的 `Ac_Cooking_UIAction.SendAction` |
-| CookQueueUi.cs | 界面通道（§8）：发现 WebView、注入脚本、探活、取命令、推快照、给当前灶台填 `Allowed`；不含队列逻辑 |
+| StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 退回 / 丢地，归置用的跨容器搬运和当前游戏时间；只调官方接口并核验结果，不做队列逻辑、不打日志 |
+| StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾（被打断时打一行诊断）、手动停止、暂停与挂起、界面开关沿；世界重建时连取料池的页签快照一起清；在制表、留台物品表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
+| ProductStore.cs | 成品归置（§7.5）：出锅后台面上的东西按「带匹配标签的容器 → 冰箱 → 背包 → 丢灶台脚下」放走，候选、匹配和排序全用官方「一键归置」的判定 |
+| QueueCommands.cs | 命令层（§7.2）：`Enqueue` / `Cancel` / `Resume` / `Why` 的实现，占用次数（`Claimed`）、菜名、「缺：X」的拼接、入队失败日志；不直接碰运行器的两张表，只经 `StoveRunner` 开的几个 internal 方法 |
+| CookingUiSync.cs | 官方界面的状态同步（§7.8）：队列派发成功后告诉烹饪界面「在烹饪」，队列自己停掉在做的那一份后清回去；只调官方的 `Ac_Cooking_UIAction.SendAction` |
+| CookQueueUi.cs | 界面通道（§8）：发现 WebView、注入脚本、探活、取命令、推快照、给当前灶台填 `Allowed`、算当前能排的菜谱清单；不含队列逻辑 |
 | cookqueue.core.js | 页面脚本的核心（§8）：页面协议、状态、找页面和绑定、挂载与撤除的骨架、两个页面函数的包装、命令队列、定时拍 |
 | cookqueue.rows.js | 页面脚本的菜谱行部分（§8）：行和变体容器的标记、「排队」按钮 |
 | cookqueue.panel.js | 页面脚本的面板部分（§8）：胶囊、队列面板、取消、继续、成品窗的第二道防线 |
-| SelfTestHarness.cs | 临时点检入口，Task 8 整个文件删掉（§9） |
 
 ## 4. 数据模型（QueueState.cs）
 
@@ -66,11 +67,11 @@
 - `ReserveGroups` 按入队顺序排，一组一份；`Cooking` 的任务不改它，出锅收尾时才移走第一组。所以排队中任务的第一组 = 下一份要用的食材，在制任务的第一组 = 台面上这一份的食材。
 - 食材一直在原处，记账只记实例 id；物品跨容器移动 id 不变，账不会错。
 
-快照 JSON：`string SnapshotJson(long furnitureId, in StoveView view, Func<long, string> itemName)`。手写拼接，不用序列化库；中文原样，转义引号、反斜杠和所有小于 0x20 的控制字符（写成 `\u00xx`），菜名或原因里带换行、制表符时整份快照不会因为页面 `JSON.parse` 失败被丢掉。
+快照 JSON：`string SnapshotJson(long furnitureId, in StoveView view, Func<long, string> itemName, int[] ok = null)`。手写拼接，不用序列化库；中文原样，转义引号、反斜杠和所有小于 0x20 的控制字符（写成 `\u00xx`），菜名或原因里带换行、制表符时整份快照不会因为页面 `JSON.parse` 失败被丢掉。
 
 ```json
 {"stove":{"heat":"fuel","heatPct":80,"phase":"cooking","cooking":"香煎鱼","progress":45},
- "stoveId":"1234567890","supported":true,"pause":"","resume":false,"reserved":3,"done":7,"allowed":[7101,7102],
+ "stoveId":"1234567890","supported":true,"pause":"","resume":false,"reserved":3,"done":7,"allowed":[7101,7102],"ok":[7101],
  "tasks":[{"id":1,"name":"香煎鱼","icon":7101,"left":2,"total":3,"status":"queued","reason":"","inged":["鱼","盐"]}]}
 ```
 
@@ -84,9 +85,10 @@
 | `reserved` | `ReservedItemIds` 里 `itemName` 不为空的件数；`itemName` 对已经不存在的物品返回 null，不计入 |
 | `done` | `stove.Done` |
 | `allowed` | `stove.Allowed` |
+| `ok` | 现在排得了 1 份的菜谱 id：`IngredientPicker.Queueable(allowed, 全部队列的占用)`。界面可见时每秒最多重算一次，处理完命令的那次推送必算；算不出来（抛异常，或者灶台条目还没有 `Allowed`）写 `null`，页面当作「都能点」 |
 | `tasks[]` | `stove.Tasks` 逐条：`id`、`name`（`DishName`）、`icon`、`left`、`total`、`status`（queued / cooking / blocked）、`reason`、`inged`（第一组每件物品的名字 `itemName(instanceId)`，物品没了写空串，没有组是 `[]`） |
 
-灶台在 `Stoves` 里不存在时：`pause` 空串、`resume` false、`done` 0、`allowed` 和 `tasks` 空数组，`stove`、`stoveId` 和 `supported` 照抄传进来的参数。
+灶台在 `Stoves` 里不存在时：`pause` 空串、`resume` false、`done` 0、`allowed` 和 `tasks` 空数组、`ok` 为 null，`stove`、`stoveId` 和 `supported` 照抄传进来的参数。
 
 ## 5. 选料器（IngredientPicker.cs、IngredientPool.cs）
 
@@ -100,6 +102,7 @@
 | `StoveAllows(recipeId, cookCfg)` | 菜谱 id 是 100（黑暗料理）恒为 false；否则 `cookCfg.AllowedRecipes` 含该 id，且 `NeedCount(recipeId) <= cookCfg.MaxFoodCount`；`cookCfg` 或名单为空是 false |
 | `NeedCount(recipeId)` | `SpecificItems.Count + TagCombo.Count`；菜谱查不到是 0 |
 | `AllowedRecipes(cookCfg)` | 遍历 `ConfigManager._Config_CookingRecipe_Dict`，留下 `StoveAllows` 为真的，按 id 升序返回 `int[]` |
+| `Queueable(recipes, claimed)` | 这些菜谱里现在排得了 1 份的（取料池只读一次，逐个走一遍 `Group`），按传入顺序返回；给页面判断「排队」按钮画不画、灰不灰（§8.4） |
 | `CollectOwners()` | 取料池的容器清单，转调 `IngredientPool.StorageOwners()` |
 | `ItemName(instanceId)` | 物品的本地化名（为空退回原名）；物品或配置查不到返回 null |
 | `Explain(recipeId, claimed, stoveId)` | 失败诊断（§5.4），入队失败时拼「每个需求各因为什么排除了几件」，顺带数 `stoveId` 这台灶台的台面 |
@@ -156,8 +159,10 @@
 - **同一份里最多用一次**：同一个实例在同一份里只出现一次，可以出现在不同份的组里。所以 `[盐, 盐]` 这样的菜谱一份要用两件不同的盐，重复标签同理。
 - **固定菜谱**（`SpecificItems` 非空）：每一项取 1 件 `ItemConfigId` 相等的实例，不看档位。
 - **标签菜谱**（`TagCombo` 非空）：每一项取 1 件 `SubCategory` 等于该标签的实例，同一个标签出现几次就取几件不同的。档位 = `(int)CookingTierResolver.ResolveIngredientTier(cfg)`，NA = 0、High = 1、Mid = 2、Low = 3。
-  - 菜谱 `Tier` 不是 0：只取档位编号 ≥ `Tier` 的，也就是同档，再逐级往下（2 档菜谱是 Mid 用完用 Low）；编号更小的高档不取，NA 也不要。对齐官方「先同档，再更低档，不取更高档」。
+  - 菜谱 `Tier` 不是 0：只取档位排名不高于菜谱的（`TierOk`：食材档位编号 ≥ 菜谱 `Tier`），也就是同档，再逐级往下（2 档菜谱是 Mid 用完用 Low）；编号更小的高档不取。对齐官方「先同档，再更低档，不取更高档」。
+  - **无档位（NA）的食材永远放行**（2026-12-12 修正，`TierOk` 的第二条）。官方 `Reducer_Web_Cooking.SelectItemsByTagTiered`（0x2B83E40）把档位换算成排名：High = 3、Mid = 2、Low = 1、NA = 0，菜谱档位同样换算；规则是「食材排名 ≤ 菜谱排名」，第一轮只取排名相等的，第二轮取排名更小的，所以 NA（排名 0）第二轮一定放行。而 `CookingTierResolver.ResolveIngredientTier`（0x26C5680）只认子类 2 / 3 / 4 / 5 / 6 / 8 / 11（肉、蛋奶、鱼、蔬、果、调味、菇），拿 `Config_Item.price` 和全局表 `CookingTier_Price_{组}_High` / `_Mid_Low` 比；其余子类（1 主食、7 零食、9 软饮料、10 酒）一律 NA。原来的规则是「菜谱 `Tier` 不是 0 时食材档位编号必须 ≥ `Tier`」，把 NA（0）挡在外面，带主食标签的有档菜谱（招牌煲仔饭、鲜果三明治、烩饭等）全部排不进队，诊断写「档位不符 32 件」。
   - 菜谱 `Tier` 是 0：不限档。
+  - 档位是子类的函数，同一个标签下的食材要么全有档位、要么全是 NA，所以下面的先后规则里两者不会碰到一起。
 
 同类候选的先后，先比较的优先；候选必须是还有余量的实例，先后规则本身没变：
 
@@ -175,17 +180,17 @@
 | `BigStack` | 有需求取不到，且其中至少一个需求在池里有着对的东西，只是都是 `ItemCount > 1` 的堆（对标签需求，这堆的档位还要合规） |
 | `Shortage` | 其它取不到的情况，包括余量不够（容量被别的任务或本次的前几份用完）。菜谱查不到、或菜谱一个需求都没有（比如 100 黑暗料理），也按 `Shortage` 返回空表，不给空组 |
 
-`missingText`：固定需求写食材名，顿号连接，同名只写一次，先缺的排前面；标签需求写「符合标签的食材」。
+`missingText`：固定需求写食材名，顿号连接，同名只写一次，先缺的排前面；标签需求写子类的本地化名（`TagName` 读 `Config_ItemSubCategory.Name_Local`，如「主食」「肉类」「鱼」），同一个标签只写一次，查不到配置才写「符合标签的食材」。
 
 100 黑暗料理不可排队：它不是一道菜，虽然表快照里各普通灶台的 `AllowedRecipes` 都含它、需求件数是 0。`StoveAllows` 对它恒为 false，`AllowedRecipes` 的结果里也不带它；`Pick` 对它返回 `Shortage`。
 
-**失败诊断**（`IngredientPicker.Explain(recipeId, claimed, stoveId)`）：只在入队失败时由 `QueueCommands.Enqueue` 调（§7.2），重选、派发路径不调。它重新读一遍候选表，对菜谱的每个需求按出现顺序各判一次「这一份能不能取到」：能取到的需求不写，取到的那件记为已用（同一个需求出现两次时第二次要另一件）；取不到的写需求名（固定需求写食材名，标签需求写「符合标签的食材(<SubCategory>)」），后面跟池里匹配这个需求的物品各因为什么被排除，只写件数非零的。一件只归第一条命中的原因：
+**失败诊断**（`IngredientPicker.Explain(recipeId, claimed, stoveId)`）：只在入队失败时由 `QueueCommands.Enqueue` 调（§7.2），重选、派发路径不调。它重新读一遍候选表，对菜谱的每个需求按出现顺序各判一次「这一份能不能取到」：能取到的需求不写，取到的那件记为已用（同一个需求出现两次时第二次要另一件）；取不到的写需求名（固定需求写食材名，标签需求写「子类名(SubCategory)」，如「主食(1)」），后面跟池里匹配这个需求的物品各因为什么被排除，只写件数非零的。一件只归第一条命中的原因：
 
 | 顺序 | 文案 | 条件 |
 |---|---|---|
 | 1 | 配置上不可烹饪 | `Cookable` 为假 |
 | 2 | 已锁定 | `Locked` |
-| 3 | 档位不符 | 标签需求、菜谱 `Tier != 0`、物品档位编号小于菜谱 `Tier` |
+| 3 | 档位不符 | 标签需求、物品有档位、且 `TierOk` 不成立（NA 的不算，和选料器同一条规则） |
 | 4 | 堆叠数不为 1 | `Count != 1` |
 | 5 | 已被队列占用 | 前四条都没命中，但 `max(1, UseTimes)` 减去 `claimed` 里它的占用次数不大于 0 |
 
@@ -213,11 +218,12 @@
 | `Validate(f, recipeId, cfg)` | 用灶台自己的校验复核这组食材认不认这个菜谱（防黑暗料理）。调用方式和灶台收到开火通知时做的复核是同一次调用 | `Furniture.ValidateClientRecipeIds(recipeIds, workbenchItems, cookConfig)`（**私有**，interop 直调） |
 | `Start(f, recipeId, cookDuration, out dark)` | 发官方开火通知并核对结果（§6.2） | `CookingStartData`、`EventDispatcherTools.NotifyInstance<CookingStartData>(f.InstanceId, EnumNotify_Cooking.CookingStart, data)` |
 | `Stop(f)` | 发官方停止通知。灶台没在烧是空操作；在烧时结算已烧的燃料再停火。同步完成 | `EventDispatcherTools.NotifyInstance(f.InstanceId, EnumNotify_Cooking.CookingStop)` |
-| `CanCollect(f)` | 队长背包放不放得下台面上的全部物品 | `ItemManager.CanMoveAllInto(f.InstanceId, ActionDispatcher.GetLeadingRoleAgentId())` |
-| `Collect(f)` | 官方领取：只有 `HasPendingProduct` 为 true 才动手，把台面上的物品放进队长背包，放不下的掉在家具脚下。调用前必须先问 `CanCollect` | `Furniture.DoCookingProductPickup()` |
 | `ReturnToBag(f, items)` | 逐件退回队长背包，返回成功件数 | `ItemManager.TryReturnCookingIngredientToBag(item, 背包 id, item.OrigBagPos)`、`ActionDispatcher.GetLeadingRoleAgentId()` |
+| `NowHours()` | 当前游戏时间（小时），给标签规则算剩余保质期用；世界没建好给 0 | `BattleLogicWorld._GameTimeManager.GetTotalSeconds() / 3600f` |
+| `Move(id, from, to)` | 把一件物品从 `from` 容器搬进 `to` 容器。按位置核验：物品不在 `from` 了才算搬成 | `ItemManager.TryQuickMoveItems([id], from, to, silent: true)`、`ItemManager.GetItemData(id).OwnerId` |
+| `Drop(f, items)` | 逐件丢在灶台脚下，返回成功件数；抛异常按这一件没丢成处理 | `DropItemManager.DropItemFromBagAt(item.InstanceId, 灶台位置, f.MapConfigId)`、`BattleLogicWorld._DropItemManager`、`TransformComponent.Position`（没有TransformComponent 就是原点） |
 
-interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私有）、`Furniture.ValidateClientRecipeIds`（私有）、`BattleLogicWorld.IsPause` / `_ItemManager` / `_AgentManager` / `_PowerManager`（internal）。其余都是公开成员。通知枚举值、`CookingStartData` 的字段形状和这两个私有方法要登记到 `moddeps.json`（Task 8）。
+interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私有）、`Furniture.ValidateClientRecipeIds`（私有）、`CookingTierResolver.ResolveIngredientTier`（私有静态）、`ItemManager.IsQuickStoreContainer` / `IsFridge`（私有静态）、`BattleLogicWorld.IsPause` / `_ItemManager` / `_AgentManager` / `_PowerManager`（internal）、`BattleLogicWorld._GameTimeManager` / `_DropItemManager`（私有）。其余都是公开成员。通知枚举值、`CookingStartData` 的字段形状和这两个私有方法登记在套件仓的 `suite	ools\gamekb\moddeps.json`。
 
 ### 6.1 搬上台面与退回
 
@@ -233,7 +239,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - `Validate`：送只含 `recipeId` 的 `List<int>`，结果里有 `recipeId` 才算通过。抛异常按不通过处理，因为调用方是靠这个返回值决定要不要退回台面食材的。
 - `Start`：`RecipeIds` 是只含 `recipeId` 的新 `List<int>`，`CookDuration` 用传入值，发开火通知。通知是同步的，返回后读灶台：`MatchedRecipeId == 100`（黑暗料理）时 `dark` 为 true；`State == Running` 且不是黑暗料理才返回 true。通知链上抛异常不往上抛，照样读灶台实际状态，`dark` 以实际状态为准。
 - 只能给空闲的灶台发 `Start`，这一层不拦：灶台收到开火通知不检查忙闲（ADR-0002），往正在做的灶台再发一次会冲掉在做的锅。
-- `Comp`、`CookCfg`、`HeatOk`、`FuelPercent`、`CookDuration`、`Stop`、`CanCollect`、`Collect` 不做异常保护，异常原样抛给调用方。
+- `Comp`、`CookCfg`、`HeatOk`、`FuelPercent`、`CookDuration`、`Stop` 不做异常保护，异常原样抛给调用方。
 
 ### 6.3 官方预拆分：能用多次的食材
 
@@ -243,40 +249,48 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 并堆不产生新实例（两件同配置的可堆叠食材，第二件并进第一件），按「台面没有多出同配置的物品」算没搬成。当前表里可烹饪食材的堆叠上限都是 1，不会遇到。
 
+### 6.4 台面上为什么不能留着成品做下一锅（2026-12-12 反汇编核实）
+
+- **成品不堆叠**：2041 种成品菜（各菜谱的 Perfect / Good / Normal / Fail 四个物品 id）都是 `StackLimit` 1、`Size` 2×2，每盘各占台面 4 格；140 种可烹饪食材也都是 `StackLimit` 1。
+- **官方开火前先把台面上的非食材退回背包**：`Reducer_Web_Cooking.RA_StartCook`（0x2B7E020）开头的循环把台面上凡是 `CanCook` 为假或 `CutProductId > 0` 的物品（成品就是）逐件发 `EnumNotify_ItemBag.QuickMoveItem = 3026`（itemId、台面主人、队长背包），`ItemManager.OnQuickMoveItem`（0x27B0890）执行搬运。官方自己就不带着上一锅的成品开火。
+- **结算时「没用到的」物品同样退回背包**：`SettleCookingResult`（0x317AB80）的扣除循环对台面每件物品查菜谱用量 `cost[ItemConfigId]`，不大于 0 的先 `ItemManager.TryMergeIntoOwner`（0x27C3FC0，只并进背包里已有的同类堆），并不了就发 3026 回队长背包。
+- **标签菜谱撞上成品的子类会把成品当食材扣掉**：`BuildMatchedEntriesFromRecipeIds`（0x315A260）和 `ValidateClientRecipeIds`（0x3183DD0）统计台面时不看 `CanCook`，成品的 `SubCategory`（804 种是 2 肉类、456 种是 1 主食……）照样算进标签数；给标签挑物品时取「台面上第一个该子类、还有余量的配置」，成品排得靠前就会被挑中并扣掉。开火校验同理，台面上有成品时甚至能替真食材过校验。
+- 所以队列必须把台面清干净才派发下一份，成品只能放到别处（§7.5）。作者 2026-12-12 裁定归置顺序：带匹配标签的容器 → 冰箱 → 背包 → 丢地上。
+- 顺带核实、本 mod 不用的两条（记下来免得再查）：**一锅多份**是官方功能，`RA_StartCook` 给灶台的 `RecipeIds` 一份一个 id，受台面件数上限（`CheckCookingAdmission` 0x2B740F0：台面物品数不少于 `MaxFoodCount` 就不放）和烹饪等级（`ValidateClientRecipeIds` 末尾：等级低于全局表 `CookingMultiPot_UnlockLevel` 只留第一个）限制，时长按第一个匹配菜谱算、份数不加时。**官方领取入口**是动作 1810「收取烹饪成品」→ `AE_PickupCookingProduct.Run`（0x31FA6E0）→ `DoCookingProductPickup`，把台面上的东西一次全收。
+
 ## 7. 运行器（StoveRunner.cs）
 
 帧轮询的串行状态机，每个灶台一条队列、队列内串行，不同灶台互不影响。只做队列逻辑：什么时候派发、怎么收尾、什么时候暂停。调用官方接口一律走 §6 的 `StoveOps`；运行器自己只读几样 `StoveOps` 没有包的状态（灶台的 `State`、`HasPendingProduct`、`GetCookingProgress()`，物品的 `InstanceId`、`OwnerId`，`ItemManager.GetItemData`），以及界面状态、世界实例和飘字。
 
-对外入口（都是静态方法）。`Enqueue` / `Cancel` / `Resume` 在 `StoveRunner` 上只是转调，实现和辅助函数（`Claimed`、`DishName`、`Lack`）在 `QueueCommands.cs`；在制表、待领表留在 `StoveRunner`，`QueueCommands` 只经它开的几个 internal 方法按任务查、按任务移除：
+对外入口（都是静态方法）。`Enqueue` / `Cancel` / `Resume` 在 `StoveRunner` 上只是转调，实现和辅助函数（`Claimed`、`DishName`、`Lack`）在 `QueueCommands.cs`；在制表、留台物品表留在 `StoveRunner`，`QueueCommands` 只经它开的几个 internal 方法按任务查、按任务移除：
 
 | 方法 | 说明 |
 |---|---|
 | `Enqueue(furnitureId, recipeId, out msg)` | 入队 1 份，见 §7.2。成功、失败的文案都由 `msg` 交给调用方去飘，运行器自己不发 |
 | `Cancel(furnitureId, taskId, out msg)` | 取消，见 §7.2。文案同样交给调用方 |
 | `Resume(furnitureId)` | 这个灶台的暂停原因是「手动停止」才清掉并返回 true |
-| `StoveView(furnitureId, out view)` | 灶台即时状态，见 §7.6；灶台找不到（或没有烹饪组件、烹饪配置）返回 false |
+| `StoveView(furnitureId, out view)` | 灶台即时状态，见 §7.7；灶台找不到（或没有烹饪组件、烹饪配置）返回 false |
 | `FastPoll()` | 帧入口，`QueueTicker.Update` 每帧调 |
 
-运行器自己的两张表（只在内存，世界重建时和队列一起清空）：
+运行器自己的两张表（只在内存，世界重建时清空）：
 
 - 在制表：灶台 id → 任务 + 实际台面 id `benchIds`（`MoveToBench` 给的那一份）+ 每件派发时的名字 `Names`（打断诊断用，§7.3）。每个灶台最多一条。
-- 待领表：灶台 id → 做完了、成品还没领走的任务。
+- 留台物品表：灶台 id → 出锅那一刻台面上的物品实例 id 和菜名（成品，以及结算没能退回背包的零头）。归置一趟之后不管还剩不剩都删（§7.5）。
 
 ### 7.1 轮询顺序
 
 `FastPoll` 每帧做三件事：
 
-1. **世界重建检测**：`BattleLogicWorld` 实例和上次记下的不是同一个（新实例非空）→ 清空队列、账本、在制表、待领表、取料池的页签快照，打一行 `世界重建：队列清空`。世界为空（主菜单）时什么都不做、也不清，等新实例出现再清。
+1. **世界重建检测**：`BattleLogicWorld` 实例和上次记下的不是同一个（新实例非空）→ 清空队列、账本、在制表、留台物品表、取料池的页签快照，打一行 `世界重建：队列清空`。世界为空（主菜单）时什么都不做、也不清，等新实例出现再清。
 2. **完成检测**（帧级，不等节流）：对在制表里的每个灶台读 `State`，回到 `Idle` 的按 §7.3 处理。某一台读状态抛异常只跳过它，并让完成检测歇 0.5 秒，不逐帧刷日志。
-3. **0.5 秒节流进 `Poll`**：先看界面开关沿（§7.5），再对每个有任务的灶台依次走 ①–⑤。一个灶台这一轮抛异常只打断它自己，打一条告警，下一轮重来。
+3. **0.5 秒节流进 `Poll`**：先看界面开关沿（§7.6），再对每个有任务、或者留台物品表里还有记录的灶台依次走 ①–④（最后一份出队以后灶台上可能还留着成品，多轮的这几趟就是为了把它归置掉；台面已经空了就顺手删掉记录，之后不再轮询这台）。一个灶台这一轮抛异常只打断它自己，打一条告警，下一轮重来。
 
 每个灶台每一轮的顺序：
 
-- ① 在待领表里 → 先重试领取（§7.3 第 1 路），领不领得动本轮都到此为止。
-- ② 暂停原因是「手动停止」→ 本轮到此为止。
-- ③ 恢复挂起的任务（§7.4）。
-- ④ 前置条件（§7.3）。
-- ⑤ 派发：取第一条 `Queued` 的任务（跳过 `Blocked` 的），派发成功或失败本轮都到此为止。
+- ① 暂停原因是「手动停止」→ 本轮到此为止。
+- ② 恢复挂起的任务（§7.4）。
+- ③ 前置条件（§7.3）：台面上只剩留台物品的，先归置（§7.5）。
+- ④ 派发：取第一条 `Queued` 的任务（跳过 `Blocked` 的），派发成功或失败本轮都到此为止。
 
 ### 7.2 入队、取消、继续
 
@@ -288,8 +302,10 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
   ```
   入队失败 白米饭(4072)，灶台 0x1000023A6：食材不足，无法加入（缺：生态香米）；取料池 12 个容器；生态香米：已被队列占用 1 件、堆叠数不为 1 3 件
-  入队失败 炖菜(5001)，灶台 0x1000023A6：食材不足，无法加入（缺：符合标签的食材）；取料池 12 个容器；符合标签的食材(11)：取料池里没有（灶台台面上有 2 件）
+  入队失败 鲜鱼粥(6018)，灶台 0x100003805：食材不足，无法加入（缺：鱼）；取料池 7 个容器；鱼(4)：已被队列占用 2 件、配置上不可烹饪 31 件
   ```
+
+  第二行是「真不够」的样子：主食够了，鱼被队列里别的任务记走了。
 
   冒号后是给玩家的那句文案（整堆时也带上「缺：X」），然后是取料池的容器数，最后是失败诊断（§5.4，含台面提示）。灶台名单外的菜谱被 `StoveAllows` 拒绝时不写这行日志。
 - 选出来了：这个灶台上有同菜谱的 `Queued` 任务就加 1 份、追加一组；否则新建任务（菜名取 `RecipeName_Local`，为空用 `RecipeName`；`IconId` = 菜谱 id，和 §4 的快照示例一致）。`SyncReservedIds()`，返回 true，「已加入烹饪队列：X（食材已记账，还在原处）」。食材不搬。
@@ -298,13 +314,15 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 - `Queued` / `Blocked`：直接出队，「已取消，食材没动过」。
 - `Cooking`：发停止通知 → 在制表里记的实际台面 id 中、还在台面上的食材退回背包 → 出队。全部退回是「已停火，食材退回背包」，有剩是「已停火，有食材留在灶台台面（背包放不下）」。台面上不是这一份的东西（玩家后来加的）不碰。
-- 不返回空的 `msg`。任务不存在 → false，「任务不存在」。这一份已经出锅、在待领表里等领取，灶台还在 → false，「这一份刚出锅，领取后才能取消」（这时停火是无操作，出队会让成品没人领）；同一灶台上待领的是另一份时，本条照常取消。灶台已经找不到了但任务还在 → 直接出队，true，「已取消，食材没动过」。
-- 正在做或待领的那一份，灶台已经找不到 → 丢掉在制 / 待领记录、出队，true，「已取消（灶台已不在）」。灶台回来后那一锅的成品不会被队列代领：在制的成品留在台面，待领的也留在台面，玩家用官方方式自己领。
-- 取消只丢被取消的任务自己持有的记录（在制表或待领表里记的正是它）。同一灶台上另一条任务的在制 / 待领记录不动：A 在制或待领时取消排队中、挂起的 B，A 照常出锅、领取。
+- 不返回空的 `msg`。任务不存在 → false，「任务不存在」。任务还是 `Cooking` 而灶台已经有待领成品（出锅落在两帧之间，完成检测还没处理）→ false，「这一份刚出锅，不能取消」；完成检测每帧都跑，这个窗口实际只有读状态抛异常后的那 0.5 秒。灶台已经找不到了但任务还在 → 直接出队，true，「已取消，食材没动过」。
+- 正在做的那一份，灶台已经找不到 → 丢掉在制记录、出队，true，「已取消（灶台已不在）」。灶台回来后那一锅的成品不会被队列归置：留台物品表里没有它的记录，当成玩家手动做的，留在台面，玩家用官方方式自己领。
+- 取消只丢被取消的任务自己持有的在制记录。同一灶台上另一条任务的在制记录不动：A 在制时取消排队中、挂起的 B，A 照常出锅、归置。
 - 取消过程（找灶台、停火、退回）任何一步抛异常 → false，「取消失败，请稍后再试」，打一条告警；队列、在制记录、账本都不动，稍后可以再取消。
-- 出队后这个灶台一个任务都不剩 → 清掉自动原因的暂停（燃料不足、停电、背包已满、台面有物品、灶台不可用），打一行 `暂停解除：…`；「手动停止」保留，等玩家点「继续」或关界面。做完最后一份出队时同理。
+- 出队后这个灶台一个任务都不剩 → 清掉自动原因的暂停（燃料不足、停电、台面有物品、灶台不可用），打一行 `暂停解除：…`；「手动停止」保留，等玩家点「继续」或关界面。做完最后一份出队时同理。
 
-**继续** `Resume`：`PauseReason` 是「手动停止」才清掉、返回 true。面板的「继续」按钮和界面关闭沿（§7.5）都走这里。「手动停止」这个值只有一处定义：`QueueState.PauseManual`；`Resume`、运行器、快照的 `resume` 标志都引用它。
+**点灰按钮** `Why(recipeId, out msg)`：页面上报「现在排不了」的灰按钮被点了。`Pick(recipeId, 1, 全部队列的占用)` 排得了 → 返回 false、不飘（清单最多晚 1 秒）；不计占用时排得了 → 「X已被队列里排在前面的任务占用」（X 取 `missingText`，为空写「食材」）；否则按入队失败的口径：整堆 → 「有食材是整堆的，先拆堆再排队」，不够 → 「食材不足，无法加入（缺：X）」。不写日志。处理完命令的那次强制回推会重算 `ok`，按钮状态跟着更正。
+
+**继续** `Resume`：`PauseReason` 是「手动停止」才清掉、返回 true。面板的「继续」按钮和界面关闭沿（§7.6）都走这里。「手动停止」这个值只有一处定义：`QueueState.PauseManual`；`Resume`、运行器、快照的 `resume` 标志都引用它。
 
 ### 7.3 派发与收尾
 
@@ -315,10 +333,10 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 | 灶台还在、有烹饪组件和烹饪配置 | 整队暂停「灶台不可用」，本轮到此为止。任务不挂起；灶台回来（找得到且有烹饪配置）就清掉这个暂停、自动继续。灶台确实被拆了就一直停着，玩家可以取消任务 |
 | 这个灶台上不是队列自己在制的那一锅 | 只同步供热暂停（§7.4），等下一轮 |
 | `CookingComponent.State == Idle`（硬条件，往在做的灶台再发开火通知会冲掉那一锅） | 等下一轮，不写原因（玩家在前台用这个灶台） |
-| 台面是空的 | 整队暂停「台面有物品」，队列不碰台面上的东西 |
+| 台面是空的，或者只剩留台物品 | 有别的东西就整队暂停「台面有物品」，队列不碰台面上的东西；只剩留台物品（台面上每一件都在留台物品表里）就先归置（§7.5），归置完台面空了才往下 |
 | `HeatOk` 成立 | 整队暂停，原因用它给的「燃料不足」或「停电」 |
 
-灶台找得到就先清掉「灶台不可用」。「灶台不可用」的判定只有一处（`StoveRunner.StoveUsable`）：找不到家具、没有烹饪组件、没有烹饪配置，任一条成立就算；前置条件、待领领取、取消三处都用它。条件都通过时，上一轮留下的「燃料不足」「停电」「台面有物品」如果已经解除就清掉，打一行 `暂停解除：…`，然后往下派发。
+灶台找得到就先清掉「灶台不可用」。「灶台不可用」的判定只有一处（`StoveRunner.StoveUsable`）：找不到家具、没有烹饪组件、没有烹饪配置，任一条成立就算；前置条件、取消、给灶台填可排队菜谱（§8.3）三处都用它。条件都通过时，上一轮留下的「燃料不足」「停电」「台面有物品」如果已经解除就清掉，打一行 `暂停解除：…`，然后往下派发。
 
 **派发流程**（⑤）：
 
@@ -326,13 +344,13 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 2. `MoveToBench` 返回 false → 挂起「食材搬不上台面」（不自动重试，见 §7.4）。
 3. `Validate` 返回 false → 挂起「灶台不认这组食材」。
 4. `Start` 返回 false：`HeatOk` 说是停电 → 这个灶台暂停「停电」，任务留在 `Queued`，来电后自己继续；判成黑暗料理 → 挂起「灶台把这道菜判成了黑暗料理」；其余 → 挂起「灶台拒绝开火」。
-5. 成功：任务转 `Cooking`，灶台、任务、`benchIds` 记进在制表，打一行 `派发 #id 菜名 第 n/m 份：上台面 …`；此时烹饪界面开着且世界是暂停的 → `OnResume()`；界面开着且显示的就是这个灶台 → 向官方界面发「在烹饪」和「恢复」两条同步（§7.7）。
+5. 成功：任务转 `Cooking`，灶台、任务、`benchIds` 记进在制表，打一行 `派发 #id 菜名 第 n/m 份：上台面 …`；此时烹饪界面开着且世界是暂停的 → `OnResume()`；界面开着且显示的就是这个灶台 → 向官方界面发「在烹饪」和「恢复」两条同步（§7.8）。
 
 整个流程包在 try/catch 里，任何一步抛异常都按走到的那一步给挂起原因。所有失败分支（包括抛异常）都走同一个回退：灶台不是 `Idle`（黑暗料理那一锅、抛异常前已经开起来的锅）先发停止通知 → `MoveBack` 按原容器退回 → 还留在台面上的全部 `ReturnToBag` 兜底。兜底不按 `benchIds` 也不按记账 id 过滤：派发前台面是空的，这时台面上的东西都是这一份的，而搬到一半抛出时 `benchIds` 可能还不完整。
 
 **收尾三路**（完成检测发现灶台回到 `Idle`）：
 
-1. `HasPendingProduct` 为 true（正常出锅）：灶台进待领表，任务保持 `Cooking`，交给下一轮的 ①。`CanCollect` 成立就 `Collect` 然后收尾，并解除「背包已满」；不成立就暂停「背包已满」，成品留在台面，不调领取（官方领取在背包放不下时会丢在家具脚下）。`CanCollect` / `Collect` 抛异常按这一轮没领成处理：待领记录不丢，打一条告警，下一轮再试。① 里灶台找不到也不丢待领记录，暂停「灶台不可用」，等它回来再领；灶台被彻底拆掉时玩家可以取消它（§7.2）。
+1. `HasPendingProduct` 为 true（正常出锅）：把这一刻台面上的物品实例 id 和菜名记进留台物品表，当场收尾（任务不留在 `Cooking`）。台面上的东西交给下一轮轮询归置（§7.5）：带匹配标签的容器 → 冰箱 → 队长背包 → 丢灶台脚下，所以不存在「背包放不下」这种暂停。归置抛异常时记录不丢，打一条告警，下一轮再试。
 2. 没有待领成品，属于这一份的食材一件不少（用在制表的 `benchIds` 对台面，不用记账 id：多次使用的食材上台面的是官方拆出来的新实例）：玩家在官方界面点了停止。这些食材退回背包，灶台暂停「手动停止」，然后收尾；这一份没做完，不计 `Done`。这一路只飘一条，按退回的结果选：全部退回是「这一份已停止，食材退回背包」，有剩是「这一份已停止，有食材留在灶台台面（背包放不下）」；不再另发「队列已暂停：手动停止」（面板的暂停条会写原因和「继续」按钮）。
 3. 没有待领成品，食材缺了：烹饪中有人从台面取走了食材，官方已经自动停火。台面上剩下的本份食材退回背包，任务挂起「烹饪被打断：食材被取走」，份数不减，等之后重选重做。这一路多打一行诊断，把「食材去哪了」写进日志，后面只接在这一行上，不另起一行：
 
@@ -343,13 +361,13 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
    「台面现有」逐件写台面上此刻的东西（名字×数量，空写「无」）；「本份食材下落」按上台面顺序逐件写在制表里的实际台面 id 此刻在哪：`=在背包`、`=在 0x<容器 id>`、`=已不存在`，读的时候抛异常写 `=读不到（…）`。名字取物品此刻的名字（物品已经变成别的东西就写变出来的那个），物品不在了用派发时记下的名字。看见 `=在背包` 多半是被官方「填装」退回去的（玩家在队列这一锅煮着的时候点了别的菜谱填装），`=在 0x…` 是被别的东西搬走了，`=已不存在` 是被消耗或删掉了。手动停止那一路食材都在，不打这行。
 
-收尾 = 灶台出在制表 / 待领表、`ReserveGroups` 移走第一组、`Left--`、`Done++`（手动停止的那一份不计）、`SyncReservedIds()`；`Left` 为 0 出队，否则任务回 `Queued`。
+收尾 = 灶台出在制表、`ReserveGroups` 移走第一组、`Left--`、`Done++`（手动停止的那一份不计）、`SyncReservedIds()`；`Left` 为 0 出队，否则任务回 `Queued`。
 
 灶台找不到时不收尾，也不丢在制记录：完成检测只处理找得到、且 `State` 回到 `Idle` 的灶台，其余等它回来。回来以后空闲且有待领成品就走第 1 路，还在做就继续等；期间整队暂停「灶台不可用」，灶台回来后清掉。玩家排队后离开家园地图时灶台可能拿不到，所以不把「找不到」当成「被拆了」。
 
 读状态和收尾都包在逐台的 try/catch 里，一台抛异常只影响它自己，并让完成检测歇 0.5 秒。收尾先把要读的（成品标记、台面）读完，再改记录：读的时候抛异常，在制记录还在，下一趟重来，不会出现「任务是 `Cooking` 却没有在制记录」。
 
-只认自己做的：队列只处理在制表里有的灶台。玩家手动做的、读档前留下的出锅和成品都不收。
+只认自己做的：队列只处理在制表里有的灶台，只归置留台物品表里记了的台面物品。玩家手动做的、读档前留下的出锅和成品都不碰。
 
 ### 7.4 暂停与挂起
 
@@ -358,12 +376,11 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 | 原因 | 什么时候进 | 怎么解除 |
 |---|---|---|
 | 燃料不足 / 停电 | 派发前 `HeatOk` 不成立；在制途中灶台自己转成 `Paused`（燃料烧完、停电）时也同步成整队暂停 | 每轮检查，条件解除自动清掉 |
-| 台面有物品 | 派发前台面不空 | 台面清空后自动清掉 |
-| 背包已满 | 出锅了但 `CanCollect` 不成立 | 领取成功后清掉 |
-| 灶台不可用 | 前置条件里找不到灶台，或者灶台没有烹饪组件、烹饪配置（被拆了，或者玩家离家时家具没加载）；在制、待领的那一锅找不到灶台时也是它 | 灶台回来自动清掉；确实被拆了就一直停着，玩家可以取消任务 |
+| 台面有物品 | 派发前台面上有不属于队列的东西 | 台面清空后自动清掉 |
+| 灶台不可用 | 前置条件里找不到灶台，或者灶台没有烹饪组件、烹饪配置（被拆了，或者玩家离家时家具没加载）；在制的那一锅找不到灶台时也是它 | 灶台回来自动清掉；确实被拆了就一直停着，玩家可以取消任务 |
 | 手动停止 | 玩家在官方界面停掉了队列这一锅 | 面板「继续」（`Resume`），或关掉这个灶台的烹饪界面 |
 
-五种自动原因除了条件解除时清掉，灶台上一个任务都不剩时也清掉；「手动停止」不会。
+四种自动原因除了条件解除时清掉，灶台上一个任务都不剩时也清掉；「手动停止」不会。
 
 单任务挂起（`CookTask.Status = Blocked`，标红，不挡后面的任务）：
 
@@ -374,9 +391,24 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 后四种不重试：「不认」「黑暗料理」同一组食材再送一次结果一样；「搬不上台面」是持续性的，重选一次食材也还是搬不上去，来回翻只会重复飘字；「拒绝开火」是停电以外的拒绝，原因不明。灶台找不到不在这里：它是整队暂停，不是任务挂起。
 
-暂停和挂起的飘字、日志只在状态变化时发：灶台从不暂停变成暂停（或换了暂停原因）发一次「队列已暂停：X」，任务从不挂起变成挂起（或换了挂起原因）发一次「有任务挂起：X」，各配一行日志；已经是同一原因的暂停或挂起就什么都不做。手动停止那一路是例外：它不另发暂停飘字，只发按结果选的那一条（§7.3）。日志前缀 `[CookQueue.Runner]`，关键流转各一行：入队、入队失败、派发、出锅、收尾、取消、手动停止、进入暂停、暂停解除、挂起、挂起恢复、世界重建、补发 `OnResume`。
+暂停和挂起的飘字、日志只在状态变化时发：灶台从不暂停变成暂停（或换了暂停原因）发一次「队列已暂停：X」，任务从不挂起变成挂起（或换了挂起原因）发一次「有任务挂起：X」，各配一行日志；已经是同一原因的暂停或挂起就什么都不做。手动停止那一路是例外：它不另发暂停飘字，只发按结果选的那一条（§7.3）。日志前缀 `[CookQueue.Runner]`，关键流转各一行：入队、入队失败、派发、出锅、归置、取消、手动停止、进入暂停、暂停解除、挂起、挂起恢复、世界重建、补发 `OnResume`。
 
-### 7.5 界面开关沿与世界暂停
+### 7.5 成品归置（ProductStore.cs）
+
+出锅后台面必须清空才能派发下一份（§6.4），台面上的东西由 `ProductStore.Store(f, items)` 放走。作者 2026-12-12 裁定的顺序：带匹配标签的容器 → 冰箱 → 背包 → 丢地上。候选、匹配和排序都用官方「一键归置」的判定，成品会去到游戏自己认可的那个容器。
+
+1. **候选容器**（每次归置现取一次）：`AgentManager.GetFurnituresWithBag(0, onlyVisible: true, useHomeGroup: true, floorScope: false)`，再过 `ItemManager.IsQuickStoreContainer`，和官方 `CollectQuickStoreContainers`（0x2796170）是同一次调用：家园全部地图上可见、带包的家具，且 `HomeScopeHelper.IsReachableContainer` 成立（所在的地图点已解锁，并且所在区域已解锁或配置在官方的豁免名单里）。排除这台灶台自己，也排除别的灶台（带 `CookingComponent` 的家具，它们的包是台面）。带标签规则的（`FurnitureTagComponent` 存在且 `IsRuleEmpty` 为假）进「标签柜」名单，`ItemManager.IsFridge` 为真的进「冰箱」名单，同一个家具可以同时在两份名单里。
+2. **标签柜**：对每件物品，逐个容器调 `FurnitureTagComponent.TryGetPutRank(家具配置 id, Config_Item, 剩余保质期天数, out level, out specificity)`，等价于官方 `FurnitureTagRules.TryGetMatchRank(TagIds, cfg, remainDays, FurnitureTagMatchPurpose.PutIn, …)`。剩余保质期天数 = `ItemManager.GetRemainingShelfDays(cfg, item, nowHours)`，`nowHours` = `StoveOps.NowHours()`（官方同款换算）。匹配的按 `level` 升序、`specificity` 降序、实例 id 依次试，搬进第一个搬得进去的就停。「菜品」标签（1002）匹配的就是各菜谱的成品 id；剩余保质期只影响「需冷藏」这一类规则。
+3. **冰箱**：标签柜都放不进（或没有匹配的），再按冰箱名单试，上一步已经试过的跳过。带标签的冰箱标签不匹配时，这一步照样按冰箱再试一次——官方一键归置只把没打标签的冰箱当兜底，这里按作者的意思放宽到所有冰箱。
+4. **背包，然后丢地上**：还留在台面的先 `ReturnToBag` 逐件退回队长背包；仍留在台面的 `Drop` 丢在灶台脚下（官方领取 `DoCookingProductPickup` 的同款兜底）。所以没有「背包已满」这种暂停。
+
+搬运用 `StoveOps.Move`（`ItemManager.TryQuickMoveItems`，按物品位置核验），放不下就换下一个候选。不看 `FurnitureTagComponent` 的 `AllowRobotPut` / `AllowRobotTake`：那是机器人权限，队列是替玩家直接放。最后调 `Furniture.RefreshPendingProductAfterWorkbenchChange()` 同步灶台的待领标记——通用的 `TryQuickMoveItems` 不走烹饪拖拽那条路，不会自己刷这个标记。
+
+运行器这一侧（`StoveRunner.StoreLeftover`）：前置条件里台面非空、且每一件都在留台物品表里 → 调 `Store`，打一行 `灶台 id 归置成品（菜名）：标签柜 N 件、冰箱 N 件、背包 N 件、丢地 N 件`（只写非零的）。调完不管台面还剩不剩，都删掉这台灶台的留台物品记录：台面空了就往下派发；还剩东西（连丢地都失败）就当玩家的东西，下一轮起按「台面有物品」暂停，等玩家自己清。`Store` 抛异常时记录不丢，打一条 `归置成品异常: …`，下一轮重试；世界没建好（取不到 `ItemManager`）时不记日志，下一轮重来。
+
+没有「获得 X」的飘字：那是官方领取 `DoCookingProductPickup` 自己发的通知，归置不走它。
+
+### 7.6 界面开关沿与世界暂停
 
 `Poll` 开头看烹饪界面（`ReduxUISystem.IsUIActive(WebUI_Cooking 的类型)`，0.5 秒看一次）：
 
@@ -387,11 +419,11 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 只在这两个时刻补发，平时不碰世界的暂停状态。
 
-### 7.6 灶台即时状态
+### 7.7 灶台即时状态
 
-`StoveView` 填 `StoveView`：`Phase` = 在制表里有这个灶台且 `State` 不是 `Idle` → `cooking`；待领表里有 → `done`；否则 `idle`。`Cooking` = 在制任务的菜名，`Progress` = `(int)(GetCookingProgress() * 100)`。`Heat`：`CookType == 1` 是 `fuel`，`HeatPct` = `FuelPercent`；否则 `power`、100。`Supported` = `CookMode == 0`。
+`StoveView` 填 `StoveView`：`Phase` = 在制表里有这个灶台且 `State` 不是 `Idle` → `cooking`；灶台空闲、台面上还有留台物品 → `done`（只有出锅到归置之间的那一瞬间）；否则 `idle`。`Cooking` = 在制任务的菜名，归置前是留台成品的菜名，`Progress` = `(int)(GetCookingProgress() * 100)`。`Heat`：`CookType == 1` 是 `fuel`，`HeatPct` = `FuelPercent`；否则 `power`、100。`Supported` = `CookMode == 0`。
 
-### 7.7 官方界面的烹饪状态（CookingUiSync.cs）
+### 7.8 官方界面的烹饪状态（CookingUiSync.cs）
 
 官方烹饪界面的「在烹饪」标记（`State_Web_Cooking.IsCooking`）只有两处会置真：玩家在页面上点「开始烹饪」，以及打开界面时的同步（`AE_OpenCookingPanel.Run` 发 `Ac_Cooking_UIAction`，`Action` 是 4）。队列在界面已经开着的时候开的那一锅不在其中，页面照旧显示「开始烹饪」，官方「烹饪中不许填装」的保护（`RA_RecipeClick`）也不生效——玩家这时点官方「填装」，台面上不属于那道菜的物品会被退回，队列这一锅就被打断。
 
@@ -414,7 +446,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 | 文件 | 职责 |
 |---|---|
 | `cookqueue.core.js` | 页面协议（`ui` / `drain` / `setData`）、状态、找页面和绑定、挂载与撤除的骨架、两个页面函数的包装、命令队列、250 毫秒的定时拍 |
-| `cookqueue.rows.js` | 菜谱行的标记和「排队」按钮 |
+| `cookqueue.rows.js` | 菜谱行的标记和「排队」按钮（画不画、灰不灰见 §8.4） |
 | `cookqueue.panel.js` | 胶囊、队列面板、取消、继续、成品窗的第二道防线 |
 
 三个文件都是 IIFE，共用 Root 窗口上的 `window.__CK__`。core 建好 `CK` 和一张部件表 `CK.parts`，rows 和 panel 各往里登记一个部件（`css`、`mount`、`clean`，以及用得到的 `refresh` / `sync` / `tick`）。core 挂载时按登记顺序调每个部件的 `mount`，撤除时调 `clean`；样式是一条 `#cq-style`，有余量时第一条是加宽规则，其余是各部件的 `css`。
@@ -458,11 +490,11 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 |---|---|---|
 | 注入 | `(window.__CK__\|\|(<三个脚本按序拼接>),window.__CK__?'CK_OK':'CK_BAD')` | `CK_OK` = 脚本在；脚本已经在时括号里不执行 |
 | 探活 | `window.__CK__?__CK__.ui():0` | `2` = 烹饪界面可见，`1` = 脚本在但界面没开，其它 = 脚本丢了 |
-| 取命令 | `window.__CK__&&__CK__.drain()` | JSON 数组 `[{"op":"enqueue","recipeId":7101}]`、`[{"op":"cancel","id":3}]`、`[{"op":"resume"}]`、`[{"op":"refresh"}]`；没有命令是空串 |
+| 取命令 | `window.__CK__&&__CK__.drain()` | JSON 数组 `[{"op":"enqueue","recipeId":7101}]`、`[{"op":"cancel","id":3}]`、`[{"op":"resume"}]`、`[{"op":"why","recipeId":7101}]`、`[{"op":"refresh"}]`；没有命令是空串 |
 | 推数据 | `window.__CK__&&__CK__.setData(<快照 JSON>)` | 不看返回值 |
 
 - `refresh` 是页面接上一个文档后发的，意思是「给我这个灶台的当前快照」。C# 对它不做别的处理（`Handle` 里直接返回），只要取到过命令就回推一次，所以不依赖 C# 有没有看到界面从不可见变回可见。
-- 命令发给当前打开的灶台（`State_Web_Cooking.CurrentFurnitureId`，取不到时退回上一个可见的灶台）。`enqueue` / `cancel` 调 `StoveRunner.Enqueue` / `Cancel`，返回的 `msg` 不论成败都飘；`resume` 调 `StoveRunner.Resume`，成功时飘「队列继续。」。一批命令处理完立刻回推一次快照。
+- 命令发给当前打开的灶台（`State_Web_Cooking.CurrentFurnitureId`，取不到时退回上一个可见的灶台）。`enqueue` / `cancel` 调 `StoveRunner.Enqueue` / `Cancel`，返回的 `msg` 不论成败都飘；`resume` 调 `StoveRunner.Resume`，成功时飘「队列继续。」；`why` 调 `QueueCommands.Why`（§7.2），返回 true 才飘。一批命令处理完立刻回推一次快照。
 - 回调里不碰游戏数据：`drain` 的回调只把返回的原文塞进 `ConcurrentQueue<string>`，`CookQueueUi.FastPoll` 每帧先看这个队列，有就在主线程（`QueueTicker.Update` 里）解析、执行、回推，比回调晚不超过一帧。这是套件规则 9（回调内禁止改游戏数据）和 spec §6「回调里不改数据」的要求；制作队列模板是在回调里直接执行，这里没有照搬这一点。
 - 解析不用序列化库：按 `"op"` 切段，逐段取 `op` 和整数。个别 Vuplex 版本会给字符串返回值再套一层 JSON 编码，解析前先把 `\"` 还原成 `"`，两种格式都读得了。一段抛异常只跳过这一段，打一条告警。
 
@@ -472,7 +504,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - 脚本活着（探针回 `2` 或 `1`）时每轮只发探针；探针回别的才重发全文，全文最多每秒重发一次。拼接必须去掉每个脚本尾部的分号：拼进括号里带分号是语法错误，脚本不会执行。脚本重新注入成功时清空签名，强制补推。
 - 0.5 秒一轮：`QueueTicker.Update` 每帧调 `CookQueueUi.FastPoll()`（自己节流，排在 `StoveRunner.FastPoll()` 之后，读到的是本轮最新的队列状态），帧首先执行队列里的命令，每轮再依次取命令、探活、界面可见才推快照。
 - 异常不把脚本判死：只有探针回 `2` / `1` 以外的值才算脚本丢了。推送单独包了一层，`SnapshotJson` 这类抛异常只打一条告警（同一步同一条消息不重复打），下一轮照常探活、照常重试，不会变成每 2 秒重发一次全文。取命令、探活、注入、整个轮询抛异常同样只打一条告警；轮询抛异常后歇 2 秒再试。
-- 快照签名 = 灶台 id、`supported`、燃料百分比、`phase`、进度整数、`pause`、`done`、每个任务的 `id:status:left`；变了才推，界面不可见不推。探针从不可见变回可见时清空签名，补推一次关闭期间漏掉的更新；页面接上时发来的 `refresh` 再兜一次。签名在推送成功之后才记下：推送抛异常时签名清空，下一轮界面可见就拿同一个签名再推，直到推成功，处理完命令后的那次强制回推失败了也一样补发；成功之后不再重复推。`SnapshotJson` 抛异常时签名不变，签名变了的普通推送下一轮照常再推。
+- 快照签名 = 灶台 id、`supported`、燃料百分比、`phase`、进度整数、`pause`、`done`、每个任务的 `id:status:left`、可排队清单 `ok`；变了才推，界面不可见不推。探针从不可见变回可见时清空签名，补推一次关闭期间漏掉的更新；页面接上时发来的 `refresh` 再兜一次。签名在推送成功之后才记下：推送抛异常时签名清空，下一轮界面可见就拿同一个签名再推，直到推成功，处理完命令后的那次强制回推失败了也一样补发；成功之后不再重复推。`SnapshotJson` 抛异常时签名不变，签名变了的普通推送下一轮照常再推。
 - 界面每换到一个灶台，给这个灶台的 `StoveQueue.Allowed` 填 `IngredientPicker.AllowedRecipes(灶台配置)`（灶台经 `StoveRunner.StoveUsable` 找，找不到下一轮再试）。这个灶台在 `Stoves` 里的条目不见了也重填：读档、切档会清空 `Stoves`，家具实例 id 可能不变。
 - `StoveRunner.StoveView` 返回 false 或抛异常（灶台找不到）时不崩、不停推：`stove` 按能取到的填（取不到全是空），`supported` 沿用这个灶台上一次读到的值（从没读到过算 false），面板的灶台状态条显示「灶台不可用」。这样灶台暂时找不到时队列还看得见、任务还能取消；它本来就不是普通模式的灶台时照旧撤掉注入。
 - 推送不校验送达，和制作队列一样。
@@ -488,6 +520,13 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - 挂载时，如果 `State.lastRecipes` 非空而列表里的行还没有标记，就主动调一次官方的 `renderRecipeListFromData(State.lastRecipes)`，让标记从界面出现起就在。每次挂载只调一次，之后的快照不再调；撤掉再挂会再调一次。展开状态由官方的 `expandedRecipeGroups` 保管，这次重绘不会把展开的合并条目收起；它会照常带出别的 mod 的重排。
 - 没有标记的行才按下标对应 `State.lastRecipes[i]`，并按菜名和是否锁定核对；核对不上就按菜名找唯一的一条，对不上或有歧义不放按钮。变体容器有标记时，第 k 个 `.variant-row` 就是 `JSON.parse(r.variantsJson)[k]`（`r` 取容器标记的那条）；没有标记时才靠「紧跟在哪一行后面」加食材文字核对。
 - 放「排队」的条件：普通行 = 已解锁、不是合并条目（`variantCount > 1` 才是，和 `variantsJson` 是不是空的无关）、`recipeId` 在快照的 `allowed` 里；变体行 = 没有 `LockText`、`RecipeId` 在 `allowed` 里。不看够不够料：不够料的也放，点了由 C# 飘「食材不足」。折叠的合并条目本身不放。按钮的点击一律 `stopPropagation`，不触发官方行自己的「填装」。
+- 「排队」画不画、灰不灰看快照的 `ok`（2026-12-12，作者要求：食材不够时按钮不可点，和官方「填装」一个待遇）。官方对食材不够的菜谱行不画「填装」（行标 `insuff`，右边改写「材料不足」或「缺：X」）；本 mod 原来每行都画「排队」，点了才飘「食材不足」。现在：
+  - 不在 `ok` 里、官方这一行又是 `insuff`：不画「排队」。
+  - 不在 `ok` 里、官方这一行不是 `insuff`（`fillable` / `ready`）：画成灰的（类 `cq-lack`），悬停提示「食材不够，或已被队列里排在前面的任务占用」；灰按钮点得动，点了发 `why`，C# 用飘字报具体原因（§7.2 的 `Why`）。官方判得了能填装而队列选不出来，常见原因是食材被账本占用了；另一种是料在台面上（官方从台面起找，台面不在取料池里），所以提示写成两句。
+  - 在 `ok` 里：可点。官方这一行是 `insuff` 的也照画——标签菜谱官方只从台面和当前页签取料，料在别的页签时官方写「材料不足」，队列从全部没锁的页签取，排得了。
+  - `ok` 是 `null`（C# 没算出来）：只要在 `allowed` 里就可点，退回原来的做法。
+
+  点击（排队或 `why`）后到快照回来之前按钮用原生 `disabled` 禁用（`pend`）；`ok` 的灰只靠 `cq-lack` 类，不禁用点击。官方重绘菜谱列表（`MutationObserver` → `refresh`）和每份快照到达（`mount` → `syncButtons`）、命令排空后（`sync`）都会重判一遍。
 - 面板渲染分两路。结构签名 = 任务数组、供热类型和百分比、`phase`、在做的菜、`pause`、`resume`、`reserved`、正在确认取消的任务 id。没变只更新进度文本和进度条（「正在做：X N%」「烹饪中 N%」），不动列表；变了才整块重画。列表顺序照原型：烹饪中在前，挂起次之，排队中在后。
 - 点了之后到快照回来之前，被点的那个控件禁用（同一个菜谱的「排队」、那一行的取消键、「继续」各记一笔），防止连点重复入队。要等通道 `drain` 过一次之后的下一份快照才解除（防止比命令先到的快照把它提前放开）；3 秒等不到也解除，不会卡在禁用态。
 - 取消：排队中和挂起的点一次就发；烹饪中的第一次点只把这一行变成确认态（「再点一次确认停火（已烧的燃料不退）」），3 秒内再点才发，超时恢复。确认态在只更新进度的那一路上保留；命令发出后确认条立刻收起，取消被拒时不会留着。
@@ -496,20 +535,17 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - 第二道兜底：`done` 比上一次大之后的 2 秒内，每 250 毫秒看一次 `#modalOverlay`，显示着就调页面的 `closeModal()`；`done` 变化的那份快照到达时也立刻看一次。窗口之外任何快照都不碰成品窗。
 - 灶台名：页面给 `State.workbenchName` 可能晚于第一份快照，脚本每拍核对这个名字，变了重画状态条。
 
-## 9. 临时点检入口（开发期，Task 8 删）
+## 9. 实机验证记录
 
-- 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检，这个值同时是点检用的菜谱 id（见下面 Task 3、Task 4、Task 5 的步骤）。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
-- `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；触发部分每个进程只做一次，开火成功后的出锅跟进不受这个闸门限制（Task 4 的步骤）。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。
-- Task 2 的步骤：建 3 条假任务（cooking / queued / blocked，菜名带中文、引号、反斜杠）挂到假灶台 id -1 上，调一次 `SnapshotJson`，打一行 `[CookQueue.SelfTest] 快照: {...}`。
-- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：选两个菜谱各跑一次 `Pick(recipeId, 2, 空的 claimed, …)`。第一个：`SelfTestRecipe` 的值是 `_Config_CookingRecipe_Dict` 里存在的菜谱 id 时就用它，否则退回 id 最小的 `SpecificItems` 非空的菜谱；哪一个先打一行 `[CookQueue.SelfTest] 点检菜谱 <菜谱名>(<id>)：<原因>` 说明用的是哪个、为什么，原因是「按 SelfTestRecipe 指定」或「非有效菜谱 id（SelfTestRecipe=<值>），退回 id 最小的固定菜谱」。第二个固定是 id 最小的 `TagCombo` 非空的菜谱。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`（界面开着时现读页签，§5.1；自检触发时界面已经开着，这一行就是全量）。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
-- Task 4 的步骤（接在取料池那一行之后）：对当前打开的灶台，用「点检菜谱」真的做一道菜。灶台 id 取烹饪界面状态 `State_Web_Cooking.CurrentFurnitureId`（`ReduxUISystem.GetStateByUI(WebUI_Cooking 的类型)`，模板 `QueueUi.ToolTableState()` 同款写法，取不到按 0 算）。每一步打一行 `[CookQueue.SelfTest] 灶台 …`：
-  - 前置：灶台找得到、`CookingComponent.State == Idle`、台面是空的。任何一条不满足就打「灶台当前不空闲或台面不空，跳过开火点检」，什么都不动。
-  - 灶台的 `CookCfg.CookMode` 不是 0（火锅、压制）也跳过，另打一行原因：队列只支持普通模式，给火锅灶台发开火通知会走进官方的火锅流程。
-  - `Pick(菜谱 id, 1, 空的 claimed, …)` 失败：打失败原因，结束。
-  - `MoveToBench` → `Validate` → `Start`（时长用 `CookDuration`），每步打一行结果。搬运那一行带每件食材实际上了台面的实例 id（十六进制）；开火那一行带灶台实际的 `State`、`MatchedRecipeId` 和时长。这一步不先查 `StoveAllows`，为的是能用一个灶台名单里没有的菜谱验证 `Validate` 会拦。
-  - 发生了官方预拆分（记账 id 和台面 id 不同，§6.3）时，紧跟搬运那一行打一行「官方预拆分」：是哪几件、记账 id → 台面 id、记账的那件搬完还剩几次使用次数。
-  - 任何一步失败（包括中途抛异常）：灶台在烧或是黑暗料理就先 `Stop`，再对实际上台面的 `benchIds` `MoveBack`，还留在台面上的 `ReturnToBag`，打一行「已退回食材」（`MoveBack` 结果、退回背包件数、台面剩余件数），不开火。
-  - `Start` 成功：世界是暂停的就调一次 `BattleLogicWorld.OnResume()` 并打一行「世界原本是暂停的，已恢复」。
-  - 后续跟进：记下灶台和开火时刻，之后每 0.5 秒看一眼。`HasPendingProduct` 变成 true 时打一行 `CanCollect` 的结果，为 true 就 `Collect` 并再打一行领取后台面的件数；超过 300 秒还没有待领成品，只打一行「没有待领成品，不领取」，不动灶台（2026-12-12 起改：原来超时也会领，会把台面上别的东西收走）。只跟进一次，做完就不再有事；灶台找不到或跟进抛异常时打一行后结束。
-- Task 5 的步骤（接在灶台点检之后）：对当前打开的灶台用同一个点检菜谱调 `StoveRunner.Enqueue`，每次打一行 `[CookQueue.SelfTest] 队列 入队：<文案>`；第一次成功才入队第二次（共 2 份），失败就到此为止；取不到当前灶台 id 时打一行「取不到当前灶台，跳过」。点检菜谱要在这个灶台的名单里，否则文案是「这个灶台做不了这道菜」；直接点检已经用掉一份，队列还要两份，储物里要备够三份食材。灶台点检那一锅由点检自己领取，队列要等台面空了才派发，中间会看到一次 `进入暂停：台面有物品` 和 `暂停解除：台面有物品`。
-- Task 2、Task 3 的步骤只读游戏数据、只打日志；Task 4 的步骤会真的搬食材、开火、领取；Task 5 的步骤会把 2 份排进队列，由运行器派发、出锅、领取。最后把假灶台从 `Stoves` 里删掉。
+开发期的临时点检入口（`SelfTestHarness.cs`、`[Dev] SelfTestRecipe` 配置）已随 v0.1.0 预览版删除。下面的结论来自游戏日志 `BepInEx\LogOutput.log`，以构建时间为准；没列到的就是还没在实机上看到。
+
+| 日期 | 构建 | 看到的 |
+|---|---|---|
+| 2026-12-12 | 15:25 | 入队 16 次、0 次失败，没有告警、挂起、暂停。排的 10 道菜里 8 道是固定食材菜谱，2 道是 1 档标签菜谱（标签 2 肉类）：大杂烩、双拼烤肉拼盘。第一锅出锅后 `归置成品：标签柜 1 件`，队列接着派发了下一份。之后重进存档，日志 `世界重建：队列清空`（§7.1） |
+
+还没在实机上看到的（复测时优先）：
+
+- §5.3 那条修正本身：带主食标签的有档菜谱（招牌煲仔饭 6035、鲜果三明治 6026、烩饭 5004 这类）。上面 16 次里一道都没有。
+- 归置的冰箱、背包、丢地三条路（§7.5），以及带标签的冰箱、多个标签柜时的排序。
+- 「排队」按钮不画、变灰（§8.4），和点灰按钮的飘字（§7.2 的 `Why`）。
+- 15:25 之后的构建（按钮状态、点击飘字）在实机上的任何表现。

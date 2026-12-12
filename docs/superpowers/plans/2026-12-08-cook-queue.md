@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 烹饪界面的菜谱书可以「排队」，关界面后队列逐份驱动灶台，成品自动进背包；入队不搬食材只记账，燃料不足、停电、缺食材、背包满时挂起，恢复后自动继续。
+**Goal:** 烹饪界面的菜谱书可以「排队」，关界面后队列逐份驱动灶台，成品出锅后自动归置；入队不搬食材只记账，燃料不足、停电、缺食材、背包满时挂起，恢复后自动继续。
 
 **Architecture:** 四层，全部是会话内存，不打 Harmony 补丁。`IngredientPicker` 按官方口径选料并记账（不搬东西）；`StoveOps` 把官方接口包成几个动作（搬运、校验、开火、停止、领取、退回）；`StoveRunner` 是帧轮询的串行状态机，每个灶台一条队列；`CookQueueUi` 往官方烹饪页注入「排队」按钮、队列面板，并把菜谱列加宽到 390 像素。
 
@@ -236,6 +236,12 @@ spec 隐含、但没有单独步骤去验的五种情况；每条已归到对应
 - [ ] **Step 9: 点「排队」时页面反复放大缩小**（作者报，怀疑和别的 mod 争抢事件）——在仓库外的页面预检台里带着 CabinetEverywhere 的页面脚本复现（面板展开、排十几份、连点「排队」），观察 `document.body.style.zoom` 和每个 `resize` 的派发来源。已知事实：官方整页适配 `createViewportFit`（`webui-bag.js:1259`）在窗口 `resize` 时量 `.cooking-system` 的宽高，`k = min(1, (innerWidth−48)/w, (innerHeight−48)/h)`，小于 1 就设 `document.body.style.zoom`；本 mod 只在挂 / 撤加宽样式时各派一次 `resize`（`cookqueue.core.js:134`、`:146`）；CabinetEverywhere 的 `railui.page.js` 自己也派 `resize`（`:5897`、`:5985`）并读写 `app.style.zoom`（`:4077-4081`）。找到回路再改，改在最小的那一处；用同一套检查证明修前修后的差别。复现不了就写清楚试过什么
 - [ ] **Step 10: 官方界面不知道队列开的火**（调查项）——界面状态里的「在烹饪」只有界面自己点开火（`RA_StartCook` 0x2B7E605）和打开界面时的同步（`AE_OpenCookingPanel.Run` 0x31F18AE–0x31F18F3，发类型 4 的 `Ac_Cooking_UIAction`）两处置真。队列在界面开着时开的锅，这个标记是假：页面显示的是「开始烹饪」，「烹饪中不许填装」的保护（`RA_RecipeClick` 0x2B7C900–0x2B7C925）也不生效——这是实机「食材被取走」最可能的来源。核实类型 4 的同步有没有副作用（不改世界暂停、不搬东西、不动台面）；没有的话在「界面开着 + 派发成功」时发同款同步，让官方页面如实显示、由官方自己的保护拦住误操作；并核实队列这一锅结束后页面状态能不能自己回到空闲，回不去就补一次同步。有副作用就不做，报告里写清楚
 - [ ] **Step 11: Commit** `fix：队列面板滚动条、页面反复缩放、官方界面同步队列的烹饪状态`
+
+以下两步来自作者 2026-12-12 第三轮点检。
+
+- [ ] **Step 12: 带主食标签的菜谱排不进队**（作者报：仍然「食材不足，无法加入」）——日志诊断行是「符合标签的食材(1)：档位不符 32 件、配置上不可烹饪 71 件」。反汇编 `Reducer_Web_Cooking.SelectItemsByTagTiered`（0x2B83E40）和 `CookingTierResolver.ResolveIngredientTier`（0x26C5680）：官方规则是「食材排名 ≤ 菜谱排名」，NA 排名 0 永远放行；子类 1 主食、7、9、10 恒为 NA。改 `IngredientPicker`：档位判定收成 `TierOk`（选料和诊断共用一条规则），「缺：X」对标签需求写子类名
+- [ ] **Step 13: 成品归置**（作者裁定：队列不能等玩家手动收，成品也不要默认进背包）——出锅后台面上的东西按「带匹配标签的容器 → 冰箱 → 背包 → 丢地上」放走，候选、匹配、排序复用官方「一键归置」的判定（新增 `ProductStore.cs`）；运行器去掉待领表和「背包已满」暂停。实机核对：①打了「菜品」标签的柜子有位子时成品进柜子；②没有匹配的标签柜时进冰箱；③都没有时进背包；④背包也放不下时丢在灶台脚下，队列不停；⑤台面上有玩家自己放的东西时照旧「台面有物品」暂停、不碰
+- [ ] **Step 14: 食材不够时「排队」按钮不可点**（作者要求：和官方「填装」一个待遇）——官方对食材不够的菜谱行不画「填装」（`insuff`）。C# 每秒算一次当前排得了 1 份的菜谱清单 `ok` 随快照下发（`IngredientPicker.Queueable`），页面：不在 `ok` 且官方行是 `insuff` 的不画，不在 `ok` 但官方判得了能填装的画成灰的并提示原因。实机核对：①食材不够的行没有「排队」；②排进一份后，共用同一件食材的其它菜谱变灰；③取消后恢复可点；④点灰按钮飘出具体原因（哪样食材不够，或哪样被前面的任务占用），而排队得了的菜不会误排进去
 
 ### Task 8a: 收尾整理（不依赖实机点检的部分，Task 7 之前就做）
 
