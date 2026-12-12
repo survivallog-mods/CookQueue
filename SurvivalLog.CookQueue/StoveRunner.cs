@@ -12,7 +12,6 @@ internal static class StoveRunner
 {
     private const string PauseFuel = "燃料不足";
     private const string PausePower = "停电";
-    private const string PauseBag = "背包已满";
     private const string PauseBench = "台面有物品";
     private const string PauseMissing = "灶台不可用";
     private const string BlockShortage = "食材不足";
@@ -30,11 +29,17 @@ internal static class StoveRunner
         public List<string> Names = new();
     }
 
+    private sealed class Leftover
+    {
+        public List<long> Ids = new();
+        public string DishName = "";
+    }
+
     private static readonly Dictionary<long, Active> _active = new();
-    private static readonly Dictionary<long, CookTask> _pending = new();
+    private static readonly Dictionary<long, Leftover> _leftover = new();
     private static readonly Dictionary<int, float> _retryAt = new();
     private static readonly List<(long Id, Furniture F, CookingComponent C)> _idle = new();
-    private static readonly string[] AutoPauses = { PauseFuel, PausePower, PauseBag, PauseBench, PauseMissing };
+    private static readonly string[] AutoPauses = { PauseFuel, PausePower, PauseBench, PauseMissing };
     private static Il2CppSystem.Type _cookingUiType;
     private static BattleLogicWorld _world;
     private static float _nextPoll;
@@ -68,13 +73,13 @@ internal static class StoveRunner
 
     private static void Reset(BattleLogicWorld world)
     {
-        if (_world != null && (QueueState.ReservedItemIds.Count > 0 || _active.Count > 0 || _pending.Count > 0))
+        if (_world != null && (QueueState.ReservedItemIds.Count > 0 || _active.Count > 0))
             Info("世界重建：队列清空");
         _world = world;
         QueueState.ClearAll();
         IngredientPool.ClearTabs();
         _active.Clear();
-        _pending.Clear();
+        _leftover.Clear();
         _retryAt.Clear();
     }
 
@@ -83,7 +88,7 @@ internal static class StoveRunner
         WatchUi();
         foreach (var stove in QueueState.Stoves.Values)
         {
-            if (stove.Tasks.Count == 0) continue;
+            if (stove.Tasks.Count == 0 && !_leftover.ContainsKey(stove.FurnitureId)) continue;
             try { Tick(stove); }
             catch (Exception e) { Warn("灶台 " + Hex(stove.FurnitureId), e); }
         }
@@ -104,35 +109,39 @@ internal static class StoveRunner
     private static void Tick(StoveQueue stove)
     {
         long id = stove.FurnitureId;
-        if (_pending.ContainsKey(id)) { CollectPending(stove); return; }
         if (stove.PauseReason == QueueState.PauseManual) return;
         Recover(stove);
         if (!StoveUsable(id, out var f, out var comp, out var cfg)) { Pause(stove, PauseMissing); return; }
         Lift(stove, PauseMissing);
         if (_active.ContainsKey(id)) { SyncHeat(stove, comp, cfg); return; }
         if (comp.State != CookingState.Idle) return;
-        if (StoveOps.Bench(f).Count != 0) { Pause(stove, PauseBench); return; }
+        var bench = StoveOps.Bench(f);
+        if (bench.Count != 0)
+        {
+            if (!AllLeftover(id, f, bench)) { Pause(stove, PauseBench); return; }
+            if (!StoreLeftover(stove, f, bench)) return;
+        }
+        else _leftover.Remove(id);
         if (!StoveOps.HeatOk(comp, cfg, out var why)) { Pause(stove, why); return; }
         LiftAuto(stove);
         var next = stove.Tasks.Find(x => x.Status == TaskStatus.Queued);
         if (next != null) Dispatch(f, stove, next, comp, cfg);
     }
 
-    private static void CollectPending(StoveQueue stove)
+    private static bool AllLeftover(long id, Furniture f, List<ItemData> bench) =>
+        bench.Count != 0 && _leftover.TryGetValue(id, out var done) && OnBench(f, done.Ids).Count == bench.Count;
+
+    private static bool StoreLeftover(StoveQueue stove, Furniture f, List<ItemData> bench)
     {
-        long id = stove.FurnitureId;
-        var t = _pending[id];
-        if (!StoveUsable(id, out var f, out _, out _)) { Pause(stove, PauseMissing); return; }
         try
         {
-            if (!StoveOps.CanCollect(f)) { Pause(stove, PauseBag); return; }
-            StoveOps.Collect(f);
+            var note = ProductStore.Store(f, bench);
+            if (note == null) return false;
+            Info(Hex(stove.FurnitureId) + " 归置成品（" + _leftover[stove.FurnitureId].DishName + "）：" + (note.Length > 0 ? note : "无处可放"));
         }
-        catch (Exception e) { Warn("领取 #" + t.TaskId, e); return; }
-        _pending.Remove(id);
-        FinishPortion(stove, t, true);
-        LiftAuto(stove);
-        Info("收尾 #" + t.TaskId + " " + t.DishName + (t.Left > 0 ? "：成品已领取，剩余 " + t.Left + " 份" : "：成品已领取，全部完成"));
+        catch (Exception e) { Warn("归置成品", e); return false; }
+        _leftover.Remove(stove.FurnitureId);
+        return StoveOps.Bench(f).Count == 0;
     }
 
     private static void SyncHeat(StoveQueue stove, CookingComponent comp, Config_FurnitureCook cfg)
@@ -257,11 +266,15 @@ internal static class StoveRunner
         var stove = QueueState.Find(furnitureId);
         bool product = comp.HasPendingProduct;
         var mine = product ? null : OnBench(f, rec.BenchIds);
+        var left = product ? StoveOps.Bench(f) : null;
         _active.Remove(furnitureId);
         if (product)
         {
-            _pending.Add(furnitureId, t);
-            Info("出锅 #" + t.TaskId + " " + t.DishName + "：成品在台面，等领取");
+            var done = new Leftover { DishName = t.DishName };
+            foreach (var item in left) done.Ids.Add(item.InstanceId);
+            _leftover[furnitureId] = done;
+            FinishPortion(stove, t, true);
+            Info("出锅 #" + t.TaskId + " " + t.DishName + (t.Left > 0 ? "：成品 " + done.Ids.Count + " 件，剩余 " + t.Left + " 份" : "：成品 " + done.Ids.Count + " 件，全部完成"));
             return;
         }
         int ok = StoveOps.ReturnToBag(f, mine);
@@ -333,16 +346,12 @@ internal static class StoveRunner
         if (stove.Tasks.Count == 0) LiftAuto(stove);
     }
 
-    internal static bool IsPending(long furnitureId, CookTask t) =>
-        _pending.TryGetValue(furnitureId, out var p) && p == t;
-
     internal static List<long> ActiveBench(long furnitureId, CookTask t) =>
         _active.TryGetValue(furnitureId, out var r) && r.Task == t ? r.BenchIds : null;
 
     internal static void DropRecords(long furnitureId, CookTask t)
     {
         if (_active.TryGetValue(furnitureId, out var r) && r.Task == t) _active.Remove(furnitureId);
-        if (_pending.TryGetValue(furnitureId, out var p) && p == t) _pending.Remove(furnitureId);
     }
 
     internal static bool StoveUsable(long furnitureId, out Furniture f, out CookingComponent comp, out Config_FurnitureCook cfg)
@@ -370,7 +379,13 @@ internal static class StoveRunner
             view.Cooking = rec.Task.DishName;
             view.Progress = (int)(comp.GetCookingProgress() * 100);
         }
-        else view.Phase = _pending.ContainsKey(furnitureId) ? "done" : "idle";
+        else if (comp.State == CookingState.Idle && AllLeftover(furnitureId, f, StoveOps.Bench(f)))
+        {
+            var done = _leftover[furnitureId];
+            view.Phase = "done";
+            view.Cooking = done.DishName;
+        }
+        else view.Phase = "idle";
         return true;
     }
 

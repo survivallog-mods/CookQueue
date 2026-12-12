@@ -53,18 +53,17 @@ internal static class QueueCommands
         try
         {
             bool gone = !StoveRunner.StoveUsable(furnitureId, out var f, out var comp, out _);
-            bool pending = StoveRunner.IsPending(furnitureId, t);
             bool fresh = t.Status == TaskStatus.Cooking && !gone && comp.HasPendingProduct;
             var ids = StoveRunner.ActiveBench(furnitureId, t);
-            if (fresh || (pending && !gone))
+            if (fresh)
             {
-                msg = "这一份刚出锅，领取后才能取消";
+                msg = "这一份刚出锅，不能取消";
                 return false;
             }
-            if (gone && (ids != null || pending))
+            if (gone && ids != null)
             {
                 msg = "已取消（灶台已不在）";
-                note = pending ? "灶台已不在，丢掉待领记录" : "灶台已不在，丢掉在制记录";
+                note = "灶台已不在，丢掉在制记录";
             }
             else if (ids != null)
             {

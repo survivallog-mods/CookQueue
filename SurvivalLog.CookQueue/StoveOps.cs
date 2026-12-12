@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using GameCore.HotUpdate;
 using GameCore.HotUpdate.Battle.Logic;
+using UnityEngine;
 
 namespace SurvivalLog.CookQueue;
 
@@ -137,6 +138,33 @@ internal static class StoveOps
         IngredientPool.IM().CanMoveAllInto(f.InstanceId, BagId());
 
     public static void Collect(Furniture f) => f.DoCookingProductPickup();
+
+    public static float NowHours()
+    {
+        var time = World()?._GameTimeManager;
+        return time == null ? 0f : time.GetTotalSeconds() / 3600f;
+    }
+
+    public static bool Move(long id, long from, long to)
+    {
+        var im = IngredientPool.IM();
+        try { im.TryQuickMoveItems(ToIl2Cpp(new List<long> { id }), from, to, true); }
+        catch { }
+        return OwnerOf(im, id) != from;
+    }
+
+    public static int Drop(Furniture f, IEnumerable<ItemData> items)
+    {
+        var drop = World()?._DropItemManager;
+        Vector3 pos = AgentTools.GetAgentComponent<TransformComponent>(f)?.Position ?? Vector3.zero;
+        int ok = 0;
+        foreach (var item in items)
+        {
+            try { if (drop.DropItemFromBagAt(item.InstanceId, pos, f.MapConfigId)) ok++; }
+            catch { }
+        }
+        return ok;
+    }
 
     public static int ReturnToBag(Furniture f, IEnumerable<ItemData> items)
     {
