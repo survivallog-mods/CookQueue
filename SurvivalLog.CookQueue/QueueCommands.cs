@@ -69,6 +69,7 @@ internal static class QueueCommands
             else if (ids != null)
             {
                 StoveOps.Stop(f);
+                CookingUiSync.Stopped(furnitureId);
                 var mine = StoveRunner.OnBench(f, ids);
                 int ok = StoveOps.ReturnToBag(f, mine);
                 msg = ok == mine.Count ? "已停火，食材退回背包" : "已停火，有食材留在灶台台面（背包放不下）";

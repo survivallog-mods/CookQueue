@@ -184,7 +184,7 @@ internal static class StoveRunner
                         t.Status = TaskStatus.Cooking;
                         Info("派发 #" + t.TaskId + " " + t.DishName + " 第 " + (t.Total - t.Left + 1) + "/" + t.Total
                             + " 份：上台面 " + string.Join("、", names) + "（灶台 " + Hex(id) + "）");
-                        if (_uiOpen) ResumeWorld("派发后界面开着");
+                        if (_uiOpen) CookingUiSync.Dispatched(f, comp);
                         return;
                     }
                     reason = dark ? BlockDark : BlockStart;
@@ -427,7 +427,7 @@ internal static class StoveRunner
         Info("#" + t.TaskId + " " + t.DishName + " 挂起：" + reason);
     }
 
-    private static void ResumeWorld(string why)
+    internal static void ResumeWorld(string why)
     {
         try
         {
@@ -439,7 +439,7 @@ internal static class StoveRunner
         catch (Exception e) { Warn("补发 OnResume", e); }
     }
 
-    private static bool CookingUiOpen()
+    internal static bool CookingUiOpen()
     {
         try
         {
@@ -451,7 +451,7 @@ internal static class StoveRunner
         catch { return false; }
     }
 
-    private static long CurrentStoveId()
+    internal static long CurrentStoveId()
     {
         try
         {

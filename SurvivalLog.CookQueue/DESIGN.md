@@ -33,6 +33,7 @@
 | StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 领取 / 退回；只调官方接口并核验结果，不做队列逻辑、不打日志 |
 | StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾（被打断时打一行诊断）、手动停止、暂停与挂起、界面开关沿；世界重建时连取料池的页签快照一起清；在制表、待领表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
 | QueueCommands.cs | 命令层（§7.2）：`Enqueue` / `Cancel` / `Resume` 的实现，占用次数（`Claimed`）、菜名、「缺：X」的拼接、入队失败日志；不直接碰运行器的两张表，只经 `StoveRunner` 开的几个 internal 方法 |
+| CookingUiSync.cs | 官方界面的状态同步（§7.7）：队列派发成功后告诉烹饪界面「在烹饪」，队列自己停掉在做的那一份后清回去；只调官方的 `Ac_Cooking_UIAction.SendAction` |
 | CookQueueUi.cs | 界面通道（§8）：发现 WebView、注入脚本、探活、取命令、推快照、给当前灶台填 `Allowed`；不含队列逻辑 |
 | cookqueue.core.js | 页面脚本的核心（§8）：页面协议、状态、找页面和绑定、挂载与撤除的骨架、两个页面函数的包装、命令队列、定时拍 |
 | cookqueue.rows.js | 页面脚本的菜谱行部分（§8）：行和变体容器的标记、「排队」按钮 |
@@ -325,7 +326,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 2. `MoveToBench` 返回 false → 挂起「食材搬不上台面」（不自动重试，见 §7.4）。
 3. `Validate` 返回 false → 挂起「灶台不认这组食材」。
 4. `Start` 返回 false：`HeatOk` 说是停电 → 这个灶台暂停「停电」，任务留在 `Queued`，来电后自己继续；判成黑暗料理 → 挂起「灶台把这道菜判成了黑暗料理」；其余 → 挂起「灶台拒绝开火」。
-5. 成功：任务转 `Cooking`，灶台、任务、`benchIds` 记进在制表，打一行 `派发 #id 菜名 第 n/m 份：上台面 …`；此时烹饪界面开着且世界是暂停的 → `OnResume()`。
+5. 成功：任务转 `Cooking`，灶台、任务、`benchIds` 记进在制表，打一行 `派发 #id 菜名 第 n/m 份：上台面 …`；此时烹饪界面开着且世界是暂停的 → `OnResume()`；界面开着且显示的就是这个灶台 → 向官方界面发「在烹饪」同步（§7.7）。
 
 整个流程包在 try/catch 里，任何一步抛异常都按走到的那一步给挂起原因。所有失败分支（包括抛异常）都走同一个回退：灶台不是 `Idle`（黑暗料理那一锅、抛异常前已经开起来的锅）先发停止通知 → `MoveBack` 按原容器退回 → 还留在台面上的全部 `ReturnToBag` 兜底。兜底不按 `benchIds` 也不按记账 id 过滤：派发前台面是空的，这时台面上的东西都是这一份的，而搬到一半抛出时 `benchIds` 可能还不完整。
 
@@ -389,6 +390,19 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 ### 7.6 灶台即时状态
 
 `StoveView` 填 `StoveView`：`Phase` = 在制表里有这个灶台且 `State` 不是 `Idle` → `cooking`；待领表里有 → `done`；否则 `idle`。`Cooking` = 在制任务的菜名，`Progress` = `(int)(GetCookingProgress() * 100)`。`Heat`：`CookType == 1` 是 `fuel`，`HeatPct` = `FuelPercent`；否则 `power`、100。`Supported` = `CookMode == 0`。
+
+### 7.7 官方界面的烹饪状态（CookingUiSync.cs）
+
+官方烹饪界面的「在烹饪」标记（`State_Web_Cooking.IsCooking`）只有两处会置真：玩家在页面上点「开始烹饪」，以及打开界面时的同步（`AE_OpenCookingPanel.Run` 发 `Ac_Cooking_UIAction`，`Action` 是 4）。队列在界面已经开着的时候开的那一锅不在其中，页面照旧显示「开始烹饪」，官方「烹饪中不许填装」的保护（`RA_RecipeClick`）也不生效——玩家这时点官方「填装」，台面上不属于那道菜的物品会被退回，队列这一锅就被打断。
+
+所以队列做两处同步，都是直接调官方的 `Ac_Cooking_UIAction.SendAction`，和打开界面时那条同步是同一个动作：
+
+- **派发成功**，界面开着且显示的就是这个灶台：`Action` 是 4，带上灶台组件此刻的进度、时长和供热类型（和 `AE_OpenCookingPanel.Run` 读的是同样的三个值）。页面如实显示「取消烹饪」和进度，填装由官方自己的保护拦住。这个动作在官方那边只改界面状态，外加发一条「恢复世界」（`ResumeBattleLogic`），和玩家点「开始烹饪」时发的是同一条，也和运行器本来就在这一刻做的「补发 `OnResume`」同一个方向；运行器先补发、再同步。
+- **队列自己停掉正在做的那一份**（面板上的取消）：`Action` 是 0，进度、时长、类型都是 0，和逻辑层「食材被取走」时发的那条一样。停火通知本身不带界面同步（`Furniture.OnCookingStop` 不发这条通知），不补这一条页面会一直显示在烹饪。官方对「停火」的口径是暂停世界（页面上的「取消烹饪」也暂停），所以这一条之后世界会暂停；队列接着派发下一份时恢复，关界面时官方也会恢复。
+
+其余几种结束不用补：出锅（`Furniture.OnCookingComplete` 发 `Action` 是 3）、食材被取走（`CancelCookingByIngredientLost` 发 `Action` 是 0）、暂停和恢复（`Cooking_PausedState` 发 `Action` 是 1、2）逻辑层自己会同步，页面回到空闲。玩家点页面上的「取消烹饪」停掉队列这一锅时 `RA_StopCook` 自己清标记，运行器按「手动停止」处理（§7.3）。
+
+界面没开、或者开着的是别的灶台时都不发（官方的 `RA_UIAction` 本来也只认 `CurrentFurnitureId` 等于动作里那台灶台的动作），所以关着界面时不会有暂停、恢复的通知发出去。发动作抛异常只打一条 `[CookQueue.Runner] 界面同步异常`。页面脚本不读页面的 `State.isCooking`，成品窗的两道防线照旧按快照判断。
 
 ## 8. 界面（CookQueueUi.cs、cookqueue.core.js、cookqueue.rows.js、cookqueue.panel.js）
 
