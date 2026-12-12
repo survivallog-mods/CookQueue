@@ -2,13 +2,15 @@
     'use strict';
     if (window.__CK__) return;
 
-    var WIDEN = '.cooking-system:not(.hotpot-view) .right-panel{width:390px}';
+    var WIDEN = '.cooking-system:not(.hotpot-view) .right-panel{width:';
+    var BASE = 290, MOST = 100, SAFE = 12, FIT_MARGIN = 48;
     var doneOf = {};
 
     var CK = {
         parts: [], data: null, allow: {}, cmds: [], doc: null, win: null, obs: null,
         on: false, broken: null, stove: '', done: -1, doneAt: 0, cooking: false, firstSnapshot: false, lastDoc: null,
         pend: {}, undrained: false, pendAt: 0, hookedDoc: null, drawHook: null, modalHook: null,
+        resizeHook: null, resizing: false, widen: 0, sysWidth: 0,
 
         ui: function () { return page() ? 2 : 1; },
         drain: function () {
@@ -123,27 +125,62 @@
         CK.on = true;
         hook();
         if (!styled) {
-            var css = WIDEN;
-            each(CK.parts, function (part) { css += part.css; });
             var style = doc.createElement('style');
             style.id = 'cq-style';
-            style.textContent = css;
             doc.head.appendChild(style);
         }
         each(CK.parts, function (part) { part.mount(doc); });
-        if (!styled) CK.win.dispatchEvent(new CK.win.Event('resize'));
+        if (!styled) fitWidth();
+    }
+
+    function fitWidth() {
+        var doc = CK.doc, win = CK.win, style = doc.getElementById('cq-style'), sys = doc.querySelector('.cooking-system');
+        if (!style || !sys) return;
+        var css = '', was = CK.widen, width = was;
+        each(CK.parts, function (part) { css += part.css; });
+        style.textContent = css;
+        var body = doc.body, zoom = body.style.zoom;
+        try {
+            body.style.zoom = '';
+            var official = sys.offsetWidth;
+            if (official) {
+                var room = win.innerWidth - FIT_MARGIN - SAFE - official;
+                width = room > 0 ? BASE + Math.min(MOST, Math.floor(room)) : 0;
+            }
+        } finally {
+            body.style.zoom = zoom;
+        }
+        if (width > 0) style.textContent = WIDEN + width + 'px}' + css;
+        CK.widen = width;
+        CK.resizing = true;
+        try {
+            if (width !== was && (width > 0 || was > 0)) win.dispatchEvent(new win.Event('resize'));
+        } finally {
+            CK.resizing = false;
+        }
+        if (sys.offsetWidth) CK.sysWidth = sys.offsetWidth;
+    }
+
+    function checkWidth() {
+        var sys = CK.doc.querySelector('.cooking-system');
+        if (sys && Math.abs(sys.offsetWidth - CK.sysWidth) > 1) fitWidth();
+    }
+
+    function onResize() {
+        if (!CK.resizing) fitWidth();
     }
 
     function withdraw() {
         var doc = CK.doc;
         if (!doc) return;
-        var styled = !!doc.getElementById('cq-style');
+        var widened = CK.widen > 0;
         unhook();
         each(CK.parts, function (part) { part.clean(doc); });
         var style = doc.getElementById('cq-style');
         if (style) style.remove();
         CK.on = false;
-        if (styled) CK.win.dispatchEvent(new CK.win.Event('resize'));
+        CK.widen = 0;
+        if (widened) CK.win.dispatchEvent(new CK.win.Event('resize'));
     }
 
     function hook() {
@@ -165,12 +202,15 @@
                 return show.apply(this, arguments);
             };
         });
+        CK.resizeHook = safe(onResize);
+        win.addEventListener('resize', CK.resizeHook);
     }
 
     function unhook() {
         var win = CK.win;
         if (win.renderRecipeListFromData === CK.drawHook) win.renderRecipeListFromData = CK.drawHook.orig;
         if (win.showCookingModal === CK.modalHook) win.showCookingModal = CK.modalHook.orig;
+        if (CK.resizeHook) win.removeEventListener('resize', CK.resizeHook);
         CK.hookedDoc = null;
     }
 
@@ -231,6 +271,7 @@
     function tick() {
         if (!ensure()) return;
         var now = Date.now();
+        if (CK.on) checkWidth();
         each(CK.parts, function (part) {
             if (part.tick) part.tick(now);
         });
