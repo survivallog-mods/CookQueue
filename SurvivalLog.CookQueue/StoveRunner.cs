@@ -95,7 +95,6 @@ internal static class StoveRunner
         {
             if (!_uiOpen && _active.Count > 0) ResumeWorld("界面打开且队列在制");
             _uiStoveId = CurrentStoveId();
-            IngredientPool.RefreshTabs();
         }
         else if (_uiOpen) Resume(_uiStoveId);
         _uiOpen = open;

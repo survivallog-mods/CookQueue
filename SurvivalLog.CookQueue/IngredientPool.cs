@@ -25,6 +25,7 @@ internal static class IngredientPool
     private static readonly ItemMeta NotCookable = new();
     private static List<long> _tabOwners = new();
     private static Il2CppSystem.Type _cookingUiType;
+    private static string _warned;
 
     private sealed class ItemMeta
     {
@@ -51,9 +52,10 @@ internal static class IngredientPool
 
     internal static List<long> StorageOwners()
     {
-        var owners = new List<long>();
         long bagOwner = 0;
         try { bagOwner = ActionDispatcher.GetLeadingRoleAgentId(); } catch { }
+        if (UiOpen()) ReadTabs();
+        var owners = new List<long>();
         if (bagOwner != 0) owners.Add(bagOwner);
         var tabs = _tabOwners;
         for (int i = 0; i < tabs.Count; i++)
@@ -61,12 +63,29 @@ internal static class IngredientPool
         return owners;
     }
 
-    internal static void RefreshTabs()
+    internal static void ClearTabs() => _tabOwners = new List<long>();
+
+    private static bool UiOpen()
+    {
+        if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return false;
+        try
+        {
+            _cookingUiType ??= Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Cooking));
+            return BaseSingleton<ReduxUISystem>.Instance.IsUIActive(_cookingUiType);
+        }
+        catch (Exception e)
+        {
+            Warn("取料池读界面状态异常: " + e.Message);
+            return false;
+        }
+    }
+
+    private static void ReadTabs()
     {
         try
         {
             var fresh = new List<long>();
-            var tabs = CookingState()?.BagTabs;
+            var tabs = BaseSingleton<ReduxUISystem>.Instance.GetStateByUI(_cookingUiType)?.TryCast<State_Web_Cooking>()?.BagTabs;
             if (tabs != null)
                 for (int i = 0; i < tabs.Count; i++)
                 {
@@ -75,21 +94,19 @@ internal static class IngredientPool
                     long owner = tab.OwnerId.Value;
                     if (owner != 0 && !fresh.Contains(owner)) fresh.Add(owner);
                 }
-            _tabOwners = fresh;
+            if (fresh.Count > 0) _tabOwners = fresh;
         }
         catch (Exception e)
         {
-            CookQueuePlugin.Log.LogWarning("[CookQueue.Pool] 页签快照刷新异常: " + e.Message);
+            Warn("取料池读页签异常: " + e.Message);
         }
     }
 
-    internal static void ClearTabs() => _tabOwners = new List<long>();
-
-    private static State_Web_Cooking CookingState()
+    private static void Warn(string text)
     {
-        if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return null;
-        _cookingUiType ??= Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Cooking));
-        return BaseSingleton<ReduxUISystem>.Instance.GetStateByUI(_cookingUiType)?.TryCast<State_Web_Cooking>();
+        if (_warned == text) return;
+        _warned = text;
+        CookQueuePlugin.Log.LogWarning("[CookQueue.Pool] " + text);
     }
 
     internal static List<IngredientCandidate> Collect()
