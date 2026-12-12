@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using GameCore.HotUpdate;
 
 namespace SurvivalLog.CookQueue;
@@ -57,6 +58,20 @@ internal static class IngredientPicker
             return new List<List<long>>();
         }
         return Group(IngredientPool.Collect(), specific, tags, recipe.Tier, portions, claimed, ConfigName, TagName, out fail, out missingText);
+    }
+
+    internal static int[] Queueable(IEnumerable<int> recipes, IDictionary<long, int> claimed)
+    {
+        var table = IngredientPool.Collect();
+        var ok = new List<int>();
+        foreach (var recipeId in recipes)
+        {
+            var recipe = RecipeCfg(recipeId);
+            if (recipe == null) continue;
+            if (Group(table, CopyIds(recipe.SpecificItems), CopyIds(recipe.TagCombo), recipe.Tier, 1, claimed, ConfigName, TagName, out _, out _).Count > 0)
+                ok.Add(recipeId);
+        }
+        return ok.ToArray();
     }
 
     public static List<long> CollectOwners() => IngredientPool.StorageOwners();

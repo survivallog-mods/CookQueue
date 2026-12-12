@@ -4,8 +4,8 @@
 
     var CSS = [
         '.cq-enq{flex-shrink:0;box-sizing:border-box;min-height:26px;padding:0 9px;border-radius:4px;font-family:inherit;font-size:12px;font-weight:bold;color:#fcfcfc;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.38);cursor:pointer}',
-        '.cq-enq:hover:not(:disabled){color:#fbb034;background:rgba(251,176,52,.14);border-color:#fbb034}',
-        '.cq-enq:disabled{opacity:.45;cursor:not-allowed}'
+        '.cq-enq:hover:not(:disabled):not(.cq-lack){color:#fbb034;background:rgba(251,176,52,.14);border-color:#fbb034}',
+        '.cq-enq:disabled,.cq-enq.cq-lack{opacity:.45;cursor:not-allowed}'
     ].join('');
 
     var byId = {}, redrawn = null;
@@ -61,7 +61,7 @@
 
     function put(row, id) {
         var btn = row.querySelector('.cq-enq');
-        if (!id || !CK.allow[id]) {
+        if (!id || !CK.allow[id] || lacking(id) && row.classList.contains('insuff')) {
             if (btn) btn.remove();
             return;
         }
@@ -70,17 +70,28 @@
             btn.type = 'button';
             btn.className = 'cq-enq';
             btn.textContent = '排队';
-            btn.addEventListener('click', CK.safe(onEnqueue));
+            btn.addEventListener('click', CK.safe(onClick));
             row.appendChild(btn);
         }
         btn.setAttribute('data-key', 'r' + id);
-        btn.disabled = !!CK.pend['r' + id];
+        lock(btn);
     }
 
-    function onEnqueue(e) {
+    function lacking(id) {
+        return !!CK.ok && !CK.ok[id];
+    }
+
+    function lock(btn) {
+        var key = btn.getAttribute('data-key'), lack = lacking(key.slice(1));
+        btn.disabled = !!CK.pend[key];
+        btn.classList.toggle('cq-lack', lack);
+        btn.title = lack ? '食材不够，或已被队列里排在前面的任务占用' : '';
+    }
+
+    function onClick(e) {
         e.stopPropagation();
-        var key = e.currentTarget.getAttribute('data-key');
-        CK.send({ op: 'enqueue', recipeId: +key.slice(1) }, key);
+        var btn = e.currentTarget, id = +btn.getAttribute('data-key').slice(1);
+        CK.send(btn.classList.contains('cq-lack') ? { op: 'why', recipeId: id } : { op: 'enqueue', recipeId: id }, btn.getAttribute('data-key'));
     }
 
     function resolve(recipes, row, index) {
@@ -139,9 +150,7 @@
     }
 
     function sync() {
-        each(CK.doc.querySelectorAll('.cq-enq'), function (btn) {
-            btn.disabled = !!CK.pend[btn.getAttribute('data-key')];
-        });
+        each(CK.doc.querySelectorAll('.cq-enq'), lock);
     }
 
     function each(list, fn) {

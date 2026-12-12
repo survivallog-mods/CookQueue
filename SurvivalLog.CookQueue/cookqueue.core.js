@@ -7,7 +7,7 @@
     var doneOf = {};
 
     var CK = {
-        parts: [], data: null, allow: {}, cmds: [], doc: null, win: null, obs: null,
+        parts: [], data: null, allow: {}, ok: null, cmds: [], doc: null, win: null, obs: null,
         on: false, broken: null, stove: '', done: -1, doneAt: 0, cooking: false, firstSnapshot: false, lastDoc: null,
         pend: {}, undrained: false, pendAt: 0, hookedDoc: null, drawHook: null, modalHook: null,
         resizeHook: null, resizing: false, widen: 0, sysWidth: 0,
@@ -97,8 +97,10 @@
         CK.cooking = cooking;
         CK.data = d;
         CK.allow = {};
-        var ids = d.allowed || [];
+        CK.ok = d.ok ? {} : null;
+        var ids = d.allowed || [], ok = d.ok || [];
         for (var i = 0; i < ids.length; i++) CK.allow[ids[i]] = 1;
+        for (var j = 0; j < ok.length; j++) CK.ok[ok[j]] = 1;
         show();
     }
 

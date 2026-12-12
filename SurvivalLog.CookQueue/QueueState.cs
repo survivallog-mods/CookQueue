@@ -101,7 +101,7 @@ public static class QueueState
         _nextId = 1;
     }
 
-    public static string SnapshotJson(long furnitureId, in StoveView view, Func<long, string> itemName)
+    public static string SnapshotJson(long furnitureId, in StoveView view, Func<long, string> itemName, int[] ok = null)
     {
         var stove = Find(furnitureId);
         var sb = new StringBuilder(256);
@@ -118,7 +118,15 @@ public static class QueueState
           .Append(",\"done\":").Append(stove?.Done ?? 0)
           .Append(",\"allowed\":[");
         AppendInts(sb, stove?.Allowed);
-        sb.Append("],\"tasks\":[");
+        sb.Append("],\"ok\":");
+        if (ok != null)
+        {
+            sb.Append('[');
+            AppendInts(sb, ok);
+            sb.Append(']');
+        }
+        else sb.Append("null");
+        sb.Append(",\"tasks\":[");
         var tasks = stove?.Tasks;
         if (tasks != null)
             for (int i = 0; i < tasks.Count; i++)

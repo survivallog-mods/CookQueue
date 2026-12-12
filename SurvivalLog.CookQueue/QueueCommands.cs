@@ -88,6 +88,18 @@ internal static class QueueCommands
         return true;
     }
 
+    internal static bool Why(int recipeId, out string msg)
+    {
+        msg = "食材不足，无法加入";
+        var groups = IngredientPicker.Pick(recipeId, 1, Claimed(null), out var fail, out var missing);
+        if (groups.Count > 0) return false;
+        if (IngredientPicker.Pick(recipeId, 1, null, out _, out _).Count > 0)
+            msg = (missing.Length > 0 ? missing : "食材") + "已被队列里排在前面的任务占用";
+        else if (fail == PickFail.BigStack) msg = "有食材是整堆的，先拆堆再排队";
+        else msg += Lack(missing);
+        return true;
+    }
+
     internal static bool Resume(long furnitureId)
     {
         var stove = QueueState.Find(furnitureId);

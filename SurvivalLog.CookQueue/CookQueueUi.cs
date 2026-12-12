@@ -27,6 +27,8 @@ internal static class CookQueueUi
     private static long _allowedStoveId;
     private static bool _supported;
     private static string _lastSig = "";
+    private static int[] _ready;
+    private static float _nextReady;
     private static readonly ConcurrentQueue<string> _inbox = new();
     private static readonly Dictionary<string, string> _warned = new();
     private static Il2CppSystem.Action<string> _ackCb;
@@ -153,6 +155,10 @@ internal static class CookQueueUi
             StoveRunner.Enqueue(stoveId, ExtractInt(cmd, "recipeId"), out var msg);
             Pop(msg);
         }
+        else if (op == "why")
+        {
+            if (QueueCommands.Why(ExtractInt(cmd, "recipeId"), out var msg)) Pop(msg);
+        }
         else if (op == "cancel")
         {
             StoveRunner.Cancel(stoveId, ExtractInt(cmd, "id"), out var msg);
@@ -169,6 +175,7 @@ internal static class CookQueueUi
         {
             _stoveId = stoveId;
             _supported = false;
+            _nextReady = 0;
         }
         if (_allowedStoveId != stoveId || QueueState.Find(stoveId) == null)
             _allowedStoveId = FillAllowed(stoveId) ? stoveId : 0;
@@ -192,9 +199,9 @@ internal static class CookQueueUi
         if (tasks != null)
             for (int i = 0; i < tasks.Count; i++)
                 sb.Append(tasks[i].TaskId).Append(':').Append((int)tasks[i].Status).Append(':').Append(tasks[i].Left).Append(';');
-        var sig = sb.ToString();
+        var sig = sb.ToString() + ReadySig(stove?.Allowed, force);
         if (!force && sig == _lastSig) return;
-        var snap = QueueState.SnapshotJson(stoveId, view, IngredientPicker.ItemName);
+        var snap = QueueState.SnapshotJson(stoveId, view, IngredientPicker.ItemName, _ready);
         _ackCb ??= Cb(OnAck);
         try
         {
@@ -216,6 +223,20 @@ internal static class CookQueueUi
             if (web != null) Push(web, force);
         }
         catch (Exception e) { Warn("推送", e); }
+    }
+
+    private static string ReadySig(int[] allowed, bool force)
+    {
+        if (force || UnityEngine.Time.unscaledTime >= _nextReady)
+        {
+            _nextReady = UnityEngine.Time.unscaledTime + 1f;
+            try { _ready = allowed != null ? IngredientPicker.Queueable(allowed, QueueCommands.Claimed(null)) : null; }
+            catch (Exception e) { _ready = null; Warn("算可排队清单", e); }
+        }
+        if (_ready == null) return "";
+        var sb = new StringBuilder(_ready.Length * 6);
+        foreach (var id in _ready) sb.Append(id).Append(',');
+        return sb.ToString();
     }
 
     private static void Warn(string step, Exception e)
