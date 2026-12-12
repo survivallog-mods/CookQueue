@@ -28,7 +28,7 @@
 |---|---|
 | CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 每帧依次调 `StoveRunner.FastPoll()`、`CookQueueUi.FastPoll()`，再调临时的 `SelfTestHarness.Tick()` |
 | QueueState.cs | 数据模型与快照：任务、灶台队列、灶台即时状态、记账并集、`SnapshotJson`（§4）；整队暂停「手动停止」的常量 `PauseManual` 也只在这里定义一次；纯托管对象，不碰游戏对象 |
-| IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类、失败诊断（`Explain`），`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
+| IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类、失败诊断（`Explain`，顺带数灶台台面），`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
 | IngredientPool.cs | 取料池（§5.1、§5.2）：取料池的容器清单（界面开着就现读页签并留作快照，`StorageOwners` / `ClearTabs`）、产出托管候选表；游戏单例从这里取 |
 | StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 领取 / 退回；只调官方接口并核验结果，不做队列逻辑、不打日志 |
 | StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾、手动停止、暂停与挂起、界面开关沿；世界重建时连取料池的页签快照一起清；在制表、待领表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
@@ -101,7 +101,7 @@
 | `AllowedRecipes(cookCfg)` | 遍历 `ConfigManager._Config_CookingRecipe_Dict`，留下 `StoveAllows` 为真的，按 id 升序返回 `int[]` |
 | `CollectOwners()` | 取料池的容器清单，转调 `IngredientPool.StorageOwners()` |
 | `ItemName(instanceId)` | 物品的本地化名（为空退回原名）；物品或配置查不到返回 null |
-| `Explain(recipeId, claimed)` | 失败诊断（§5.4），入队失败时拼「每个需求各因为什么排除了几件」 |
+| `Explain(recipeId, claimed, stoveId)` | 失败诊断（§5.4），入队失败时拼「每个需求各因为什么排除了几件」，顺带数 `stoveId` 这台灶台的台面 |
 
 ### 5.1 取料池（IngredientPool.StorageOwners）
 
@@ -178,17 +178,21 @@
 
 100 黑暗料理不可排队：它不是一道菜，虽然表快照里各普通灶台的 `AllowedRecipes` 都含它、需求件数是 0。`StoveAllows` 对它恒为 false，`AllowedRecipes` 的结果里也不带它；`Pick` 对它返回 `Shortage`。
 
-**失败诊断**（`IngredientPicker.Explain(recipeId, claimed)`）：只在入队失败时由 `QueueCommands.Enqueue` 调（§7.2），重选、派发路径不调。它重新读一遍候选表，对菜谱的每个需求按出现顺序各判一次「这一份能不能取到」：能取到的需求不写，取到的那件记为已用（同一个需求出现两次时第二次要另一件）；取不到的写需求名（固定需求写食材名，标签需求写「符合标签的食材(<SubCategory>)」），后面跟池里匹配这个需求的物品各因为什么被排除，只写件数非零的。一件只归第一条命中的原因：
+**失败诊断**（`IngredientPicker.Explain(recipeId, claimed, stoveId)`）：只在入队失败时由 `QueueCommands.Enqueue` 调（§7.2），重选、派发路径不调。它重新读一遍候选表，对菜谱的每个需求按出现顺序各判一次「这一份能不能取到」：能取到的需求不写，取到的那件记为已用（同一个需求出现两次时第二次要另一件）；取不到的写需求名（固定需求写食材名，标签需求写「符合标签的食材(<SubCategory>)」），后面跟池里匹配这个需求的物品各因为什么被排除，只写件数非零的。一件只归第一条命中的原因：
 
 | 顺序 | 文案 | 条件 |
 |---|---|---|
 | 1 | 配置上不可烹饪 | `Cookable` 为假 |
 | 2 | 已锁定 | `Locked` |
-| 3 | 堆叠数不为 1 | `Count != 1` |
-| 4 | 档位不符 | 标签需求、菜谱 `Tier != 0`、物品档位编号小于菜谱 `Tier` |
+| 3 | 档位不符 | 标签需求、菜谱 `Tier != 0`、物品档位编号小于菜谱 `Tier` |
+| 4 | 堆叠数不为 1 | `Count != 1` |
 | 5 | 已被队列占用 | 前四条都没命中，但 `max(1, UseTimes)` 减去 `claimed` 里它的占用次数不大于 0 |
 
-池里一件匹配的都没有时写「取料池里没有」；有匹配但可用件被同一份里前面的需求用掉了，写「可用的数量不够这份菜的需求」。「不在取料池」不统计（食材在灶台台面、上锁的页签、页签外的容器里都算这一类）：候选表只有取料池里的物品，要统计得扫全部容器。
+档位排在堆叠前面，是为了和选料器的 `BigStack` 判定对齐：那一侧「整堆的候选」只算档位合规的，所以全是更高档的整堆时飘字是「食材不足」而不是「整堆」；诊断要是先归到堆叠，会让人以为拆了堆就行。
+
+池里一件匹配的都没有时写「取料池里没有」；有匹配但可用件被同一份里前面的需求用掉了，写「可用的数量不够这份菜的需求」。菜谱在配置表里查不到时一个需求都没有，返回空串，不抛。
+
+**台面提示**：每个取不到的需求后面，如果 `stoveId` 这台灶台的台面上（`ItemManager.GetItemDataList(stoveId)`）有同种的食材，再接「（灶台台面上有 N 件）」。同种指固定需求 `ConfigId` 相同、标签需求 `SubCategory` 相同且 `Cookable`；成品、调料以外的非食材不算。台面不是取料池，这一句只用来解释「官方填装能用、排队说没有」：玩家先用官方「填装」把食材放上了台面，再点「排队」，食材已经不在页签里了。上锁的页签、页签外的柜子里有多少不统计（要扫全部容器）。
 
 ## 6. 灶台接口（StoveOps.cs）
 
@@ -283,9 +287,10 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
   ```
   入队失败 白米饭(4072)，灶台 0x1000023A6：食材不足，无法加入（缺：生态香米）；取料池 12 个容器；生态香米：已被队列占用 1 件、堆叠数不为 1 3 件
+  入队失败 炖菜(5001)，灶台 0x1000023A6：食材不足，无法加入（缺：符合标签的食材）；取料池 12 个容器；符合标签的食材(11)：取料池里没有（灶台台面上有 2 件）
   ```
 
-  冒号后是给玩家的那句文案（整堆时也带上「缺：X」），然后是取料池的容器数，最后是失败诊断（§5.4）。灶台名单外的菜谱被 `StoveAllows` 拒绝时不写这行日志。
+  冒号后是给玩家的那句文案（整堆时也带上「缺：X」），然后是取料池的容器数，最后是失败诊断（§5.4，含台面提示）。灶台名单外的菜谱被 `StoveAllows` 拒绝时不写这行日志。
 - 选出来了：这个灶台上有同菜谱的 `Queued` 任务就加 1 份、追加一组；否则新建任务（菜名取 `RecipeName_Local`，为空用 `RecipeName`；`IconId` = 菜谱 id，和 §4 的快照示例一致）。`SyncReservedIds()`，返回 true，「已加入烹饪队列：X（食材已记账，还在原处）」。食材不搬。
 
 **取消** `Cancel`：

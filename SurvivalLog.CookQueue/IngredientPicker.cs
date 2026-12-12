@@ -145,25 +145,35 @@ internal static class IngredientPicker
 
     private static bool Admitted(IngredientCandidate c) => c.Cookable && !c.Locked;
 
-    internal static string Explain(int recipeId, IDictionary<long, int> claimed)
+    internal static string Explain(int recipeId, IDictionary<long, int> claimed, long stoveId)
     {
         var recipe = RecipeCfg(recipeId);
+        var tier = recipe?.Tier ?? 0;
         var table = IngredientPool.Collect();
+        var bench = IngredientPool.Collect(stoveId);
         var used = new HashSet<long>();
         var parts = new List<string>();
         var specific = CopyIds(recipe?.SpecificItems);
         var tags = CopyIds(recipe?.TagCombo);
         for (int i = 0; i < specific.Count; i++)
         {
-            var why = Rule(table, used, specific[i], false, recipe.Tier, claimed, ConfigName(specific[i]) ?? "食材" + specific[i]);
-            if (why != null) parts.Add(why);
+            var why = Rule(table, used, specific[i], false, tier, claimed, ConfigName(specific[i]) ?? "食材" + specific[i]);
+            if (why != null) parts.Add(OnBench(bench, specific[i], false, why));
         }
         for (int i = 0; i < tags.Count; i++)
         {
-            var why = Rule(table, used, tags[i], true, recipe.Tier, claimed, TagMissingText + "(" + tags[i] + ")");
-            if (why != null) parts.Add(why);
+            var why = Rule(table, used, tags[i], true, tier, claimed, TagMissingText + "(" + tags[i] + ")");
+            if (why != null) parts.Add(OnBench(bench, tags[i], true, why));
         }
         return string.Join("；", parts);
+    }
+
+    private static string OnBench(List<IngredientCandidate> bench, int key, bool byTag, string why)
+    {
+        int n = 0;
+        for (int i = 0; i < bench.Count; i++)
+            if (bench[i].Cookable && (byTag ? bench[i].SubCategory == key : bench[i].ConfigId == key)) n++;
+        return n > 0 ? why + "（灶台台面上有 " + n + " 件）" : why;
     }
 
     private static string Rule(List<IngredientCandidate> table, HashSet<long> used, int key, bool byTag, int recipeTier, IDictionary<long, int> claimed, string name)
@@ -177,8 +187,8 @@ internal static class IngredientPicker
             total++;
             if (!c.Cookable) { uncookable++; continue; }
             if (c.Locked) { locked++; continue; }
-            if (c.Count != 1) { stack++; continue; }
             if (byTag && recipeTier != 0 && c.Tier < recipeTier) { tier++; continue; }
+            if (c.Count != 1) { stack++; continue; }
             int free = Math.Max(1, c.UseTimes) - (claimed != null && claimed.TryGetValue(c.Id, out var n) ? n : 0);
             if (free <= 0) { occupied++; continue; }
             if (!usable && !used.Contains(c.Id))

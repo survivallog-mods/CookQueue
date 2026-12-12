@@ -114,15 +114,25 @@ internal static class IngredientPool
         var table = new List<IngredientCandidate>();
         var im = IM();
         if (im == null) return table;
-        foreach (var owner in StorageOwners())
-        {
-            Il2CppSystem.Collections.Generic.List<ItemData> items = null;
-            try { items = im.GetItemDataList(owner); } catch { }
-            if (items == null) continue;
-            for (int i = 0; i < items.Count; i++)
-                if (TryRead(items, i, out var c)) table.Add(c);
-        }
+        foreach (var owner in StorageOwners()) Append(table, im, owner);
         return table;
+    }
+
+    internal static List<IngredientCandidate> Collect(long owner)
+    {
+        var table = new List<IngredientCandidate>();
+        var im = IM();
+        if (im != null) Append(table, im, owner);
+        return table;
+    }
+
+    private static void Append(List<IngredientCandidate> table, ItemManager im, long owner)
+    {
+        Il2CppSystem.Collections.Generic.List<ItemData> items = null;
+        try { items = im.GetItemDataList(owner); } catch { }
+        if (items == null) return;
+        for (int i = 0; i < items.Count; i++)
+            if (TryRead(items, i, out var c)) table.Add(c);
     }
 
     private static bool TryRead(Il2CppSystem.Collections.Generic.List<ItemData> items, int index, out IngredientCandidate c)

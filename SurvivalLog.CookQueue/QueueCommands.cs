@@ -17,7 +17,7 @@ internal static class QueueCommands
         if (groups.Count == 0)
         {
             msg = fail == PickFail.BigStack ? "有食材是整堆的，先拆堆再排队" : "食材不足，无法加入" + Lack(missing);
-            var why = IngredientPicker.Explain(recipeId, claimed);
+            var why = IngredientPicker.Explain(recipeId, claimed, furnitureId);
             StoveRunner.Info("入队失败 " + DishName(recipeId) + "(" + recipeId + ")，灶台 " + StoveRunner.Hex(furnitureId) + "：" + msg
                 + (fail == PickFail.BigStack ? Lack(missing) : "") + "；取料池 " + IngredientPicker.CollectOwners().Count + " 个容器"
                 + (why.Length > 0 ? "；" + why : ""));
