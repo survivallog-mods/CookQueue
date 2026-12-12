@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using GameCore.HotUpdate;
 using GameCore.HotUpdate.Battle.Logic;
-using UnityEngine;
+using GameCore.HotUpdate.ReduxUI;
 
 namespace SurvivalLog.CookQueue;
 
@@ -15,26 +15,16 @@ internal struct IngredientCandidate
     public int TimeLeft;
     public int Count;
     public int UseTimes;
+    public bool Cookable;
+    public bool Locked;
 }
 
 internal static class IngredientPool
 {
-    private static readonly HashSet<int> NonStorageBagIds = new()
-    {
-        1008, 1009, 1010, 2003, 3001, 1050, 1060, 1014, 10001, 10004,
-        5001, 5002, 5003, 5004, 5005, 5006, 5007, 5008, 5009, 5011,
-        5014, 5015, 5017, 5020, 115004,
-    };
-
-    private static readonly HashSet<int> NonStorageFurnitureIds = new()
-    {
-        313, 80033, 80164, 1024, 1025, 1026, 1027, 1028, 42033, 66196, 330, 384, 389, 9126,
-    };
-
     private static readonly Dictionary<int, ItemMeta> ItemMetas = new();
     private static readonly ItemMeta NotCookable = new();
-    private static List<long> _furnitureOwners = new();
-    private static float _furnitureScanAt = -999f;
+    private static List<long> _tabOwners = new();
+    private static Il2CppSystem.Type _cookingUiType;
 
     private sealed class ItemMeta
     {
@@ -65,56 +55,41 @@ internal static class IngredientPool
         long bagOwner = 0;
         try { bagOwner = ActionDispatcher.GetLeadingRoleAgentId(); } catch { }
         if (bagOwner != 0) owners.Add(bagOwner);
-        owners.AddRange(FurnitureOwners());
+        var tabs = _tabOwners;
+        for (int i = 0; i < tabs.Count; i++)
+            if (tabs[i] != bagOwner) owners.Add(tabs[i]);
         return owners;
     }
 
-    private static List<long> FurnitureOwners()
+    internal static void RefreshTabs()
     {
-        var now = Time.unscaledTime;
-        if (now - _furnitureScanAt < 5f) return _furnitureOwners;
-        _furnitureScanAt = now;
-        var fresh = new List<long>();
         try
         {
-            var am = AM();
-            var dict = CM()?._Config_Furniture_Dict;
-            int mapId = 0;
-            try { mapId = am.GetHomeMapId(); } catch { }
-            Il2CppSystem.Collections.Generic.List<Furniture> withBag = null;
-            if (mapId != 0 && dict != null)
-                try { withBag = am.GetFurnituresWithBag(mapId, true, false, false); } catch { }
-            if (withBag == null) return _furnitureOwners = fresh;
-            for (int i = 0; i < withBag.Count; i++)
-            {
-                Furniture furn = null;
-                try { furn = withBag[i]; } catch { continue; }
-                if (furn == null || !IsStorage(furn, dict)) continue;
-                long ownerId = 0;
-                try { ownerId = furn.InstanceId; } catch { }
-                if (ownerId != 0) fresh.Add(ownerId);
-            }
+            var fresh = new List<long>();
+            var tabs = CookingState()?.BagTabs;
+            if (tabs != null)
+                for (int i = 0; i < tabs.Count; i++)
+                {
+                    var tab = tabs[i];
+                    if (tab == null || tab.Locked.Value) continue;
+                    long owner = tab.OwnerId.Value;
+                    if (owner != 0 && !fresh.Contains(owner)) fresh.Add(owner);
+                }
+            _tabOwners = fresh;
         }
         catch (Exception e)
         {
-            CookQueuePlugin.Log.LogWarning("[CookQueue.Pool] 储物容器扫描异常: " + e.Message);
+            CookQueuePlugin.Log.LogWarning("[CookQueue.Pool] 页签快照刷新异常: " + e.Message);
         }
-        return _furnitureOwners = fresh;
     }
 
-    private static bool IsStorage(Furniture furn, Il2CppSystem.Collections.Generic.Dictionary<int, Config_Furniture> dict)
+    internal static void ClearTabs() => _tabOwners = new List<long>();
+
+    private static State_Web_Cooking CookingState()
     {
-        int cfgId;
-        try { cfgId = furn.AgentConfigId; } catch { return false; }
-        if (NonStorageFurnitureIds.Contains(cfgId)) return false;
-        Config_Furniture cfg = null;
-        try { dict.TryGetValue(cfgId, out cfg); } catch { }
-        int bagId = 0, cookId = 0;
-        try { if (cfg != null) { bagId = cfg.BagId; cookId = cfg.CookFurnitureID; } } catch { }
-        if (bagId <= 0 || NonStorageBagIds.Contains(bagId) || cookId > 0) return false;
-        bool compost = false;
-        try { compost = CompostConfig.IsCompostBin(cfgId); } catch { }
-        return !compost;
+        if (!BaseSingleton<ReduxUISystem>.IsInstanceCreated) return null;
+        _cookingUiType ??= Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Cooking));
+        return BaseSingleton<ReduxUISystem>.Instance.GetStateByUI(_cookingUiType)?.TryCast<State_Web_Cooking>();
     }
 
     internal static List<IngredientCandidate> Collect()
@@ -142,13 +117,15 @@ internal static class IngredientPool
             if (item == null) return false;
             c.ConfigId = item.ItemConfigId;
             var meta = Meta(c.ConfigId);
-            if (!meta.Cookable || item.Locked) return false;
+            c.Cookable = meta.Cookable;
+            c.SubCategory = meta.SubCategory;
+            if (!c.Cookable) return true;
+            c.Locked = item.Locked;
+            if (c.Locked) return true;
             c.Id = item.InstanceId;
             c.Count = item.ItemCount;
             c.TimeLeft = item.TimeLeft;
             c.UseTimes = item.UseTimes;
-            if (item.OriginalTimeLeft > 0 && c.TimeLeft <= 0) return false;
-            c.SubCategory = meta.SubCategory;
             c.Tier = meta.Tier;
             return true;
         }
@@ -161,16 +138,14 @@ internal static class IngredientPool
         Config_Item cfg = null;
         try { cfg = CM()?.Get_Config_Item(configId); } catch { }
         if (cfg == null) return NotCookable;
-        meta = NotCookable;
         try
         {
-            if (cfg.Category == 1 && cfg.CanCook && cfg.CutProductId <= 0)
-                meta = new ItemMeta
-                {
-                    Cookable = true,
-                    SubCategory = cfg.SubCategory,
-                    Tier = (int)CookingTierResolver.ResolveIngredientTier(cfg),
-                };
+            meta = new ItemMeta
+            {
+                Cookable = cfg.Category == 1 && cfg.CanCook && cfg.CutProductId <= 0,
+                SubCategory = cfg.SubCategory,
+            };
+            if (meta.Cookable) meta.Tier = (int)CookingTierResolver.ResolveIngredientTier(cfg);
         }
         catch { return NotCookable; }
         ItemMetas[configId] = meta;

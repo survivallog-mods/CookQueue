@@ -29,9 +29,9 @@
 | CookQueuePlugin.cs | 入口：cfg、Ticker 注册（制作队列同款模式）；`QueueTicker` 是帧循环宿主，`Update` 每帧依次调 `StoveRunner.FastPoll()`、`CookQueueUi.FastPoll()`，再调临时的 `SelfTestHarness.Tick()` |
 | QueueState.cs | 数据模型与快照：任务、灶台队列、灶台即时状态、记账并集、`SnapshotJson`（§4）；整队暂停「手动停止」的常量 `PauseManual` 也只在这里定义一次；纯托管对象，不碰游戏对象 |
 | IngredientPicker.cs | 选料器（§5）：菜谱规则、分组、失败分类，`StoveAllows` / `NeedCount` / `AllowedRecipes` / `ItemName`；分组是不碰游戏对象的纯函数 |
-| IngredientPool.cs | 取料池（§5.1、§5.2）：容器枚举与排除名单（5 秒缓存）、物品准入过滤、产出托管候选表；游戏单例从这里取 |
+| IngredientPool.cs | 取料池（§5.1、§5.2）：烹饪页签快照（`RefreshTabs` / `ClearTabs`）、产出托管候选表；游戏单例从这里取 |
 | StoveOps.cs | 灶台接口（§6）：找灶台、读台面和供热、算时长，搬运 / 校验 / 开火 / 停止 / 领取 / 退回；只调官方接口并核验结果，不做队列逻辑、不打日志 |
-| StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾、手动停止、暂停与挂起、界面开关沿；在制表、待领表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
+| StoveRunner.cs | 运行器（§7）：帧轮询的串行状态机，每个灶台一条队列；派发、收尾、手动停止、暂停与挂起、界面开关沿（界面开着时刷新取料池的页签快照，世界重建时清掉）；在制表、待领表在这里，`Enqueue` / `Cancel` / `Resume` 原样转调 `QueueCommands` |
 | QueueCommands.cs | 命令层（§7.2）：`Enqueue` / `Cancel` / `Resume` 的实现，占用次数（`Claimed`）、菜名、「缺：X」的拼接；不直接碰运行器的两张表，只经 `StoveRunner` 开的几个 internal 方法 |
 | CookQueueUi.cs | 界面通道（§8）：发现 WebView、注入脚本、探活、取命令、推快照、给当前灶台填 `Allowed`；不含队列逻辑 |
 | cookqueue.core.js | 页面脚本的核心（§8）：页面协议、状态、找页面和绑定、挂载与撤除的骨架、两个页面函数的包装、命令队列、定时拍 |
@@ -89,7 +89,7 @@
 
 ## 5. 选料器（IngredientPicker.cs、IngredientPool.cs）
 
-按官方口径，从家里的食材里给一份菜谱挑出具体用哪几件。只挑选：不搬东西、不登记账本、不改任何游戏状态，记账由调用方做。
+按官方填装的口径，从取料池（§5.1）里给一份菜谱挑出具体用哪几件。只挑选：不搬东西、不登记账本、不改任何游戏状态，记账由调用方做。
 调用方把每个实例已经被别的任务占用的次数（`claimed`）传进来，只在占用没超量的食材里选。
 
 | 成员（`IngredientPicker`，都是静态方法） | 说明 |
@@ -102,34 +102,48 @@
 | `CollectOwners()` | 取料池的容器清单，转调 `IngredientPool.StorageOwners()` |
 | `ItemName(instanceId)` | 物品的本地化名（为空退回原名）；物品或配置查不到返回 null |
 
-### 5.1 取料池与排除名单（IngredientPool.StorageOwners）
+### 5.1 取料池（IngredientPool.StorageOwners）
 
-顺序：队长背包（`ActionDispatcher.GetLeadingRoleAgentId()`，每次现取）→ `AgentManager.GetFurnituresWithBag(GetHomeMapId(), true, false, false)` 枚举到的家具里 `Config_Furniture.BagId > 0` 的，按枚举顺序。
+取料池就是烹饪界面左栏上没上锁的页签：队长背包在前，后面是页签快照里除背包以外的容器，顺序照页签。官方填装也是从这些页签补料（固定菜谱：`Reducer_Web_Cooking.TryPlanRecipeFill` 0x2B88A50 → `GetExactFillOwners` 0x2B76120 → `SelectUnlockedItemsByConfigId` 0x2B846C0，范围是台面、当前页签、其余没锁的页签），所以填装能用的食材，队列就能用。
 
-命中任何一条就不收：
+页签快照是托管 `List<long>`：
 
-| 条件 | 名单 / 取值 |
+- 刷新：烹饪界面开着时，运行器每轮（0.5 秒，§7.5）调 `RefreshTabs()`，读 `State_Web_Cooking.BagTabs` 每一项的 `OwnerId.Value`；`Locked.Value` 为真的跳过，`OwnerId` 为 0 的跳过，重复的只留一个。读到什么就整个换掉。
+- 没有快照：这个会话里烹饪界面从没打开过，或者世界重建清掉之后。这时取料池只有队长背包。
+- 保留：界面关掉后快照不清。队列只可能从界面入队，关着界面时还要靠它判断记账的食材还在不在取料池里（§7.3）。
+- 清掉：世界重建（`StoveRunner.Reset`）时调 `ClearTabs()`，家具实例 id 可能已经变了。
+- 读页签任何一步抛异常：打一条 `[CookQueue.Pool] 页签快照刷新异常` 告警，快照保持上一次的。
+
+队长背包 id 每次现取（`ActionDispatcher.GetLeadingRoleAgentId()`），取不到（0）就不加。每次返回新表，调用方改不到快照。
+
+页签从哪来、为什么不会有灶台台面（2026-12-12 反汇编核实，gamekb `2026-12-05_27111138`）：
+
+- 原生页签由 `Reducer_Web_Cooking.RA_Open`（0x2B7AF50）建：先背包一条（`BagOwnerId`，不上锁），然后 `Ac_Cooking_Open.FridgeBags` 里每个冰箱一条，`Locked` 取自 `Ac_Cooking_Open.FridgeLocked`。界面上增删页签的只有它和 `RA_ClearUI`（清空）；`RA_RefreshBag`（0x2B7D150）、`ApplySwitchBag`（0x2B71470）只读，`RA_ReorderTab` 只改顺序。
+- 冰箱清单出自 `AE_OpenCookingPanel.Run`（0x31F0D40）：遍历 `AgentManager.GetFurnituresWithBag(主图 id, true, false, false)`，只收 `Config_Furniture.IsElectrical`、`ElectricalType == 1`、`ColdRate > 0` 三条都成立的（0x31F15A5–0x31F15BF）；`Locked` = 玩家烹饪等级 < 2（0x31F14CE，常量 `CookingFridgeInfo.UnlockCookingLevel`），锁的是「在烹饪界面里用冰箱」这件事，不是物品锁。这份清单经 `LogicAdapter.OnBtOpenCooking`（0x2A91940）、`Reducer_Data_Item.RA_GetCookingBagList`（0x2AEC8CB 处转交 `Ac_Cooking_Open.SendAction`）到 `RA_Open`，中间的字段转交没有逐条反汇编。表快照里 13 件 `CookFurnitureID > 0` 的灶台类家具 `ColdRate` 都是 0，进不了清单。
+- CabinetEverywhere 注入的柜子页签出自它的 `TabInjector.PollCooking`：只注入 `CabinetCatalog.HomeInstances`，运行时门槛跳过包 id 在它自己的非储物名单里的家具（5001–5006、5011、5017 等），`Locked` 一律写 false。那 13 件灶台类家具的 `BagId` 全在这份名单里。
+- 所以页签里不会有任何灶台的台面，取料池也就不含台面，这一层不再另做灶台判定。以后 CabinetEverywhere 改了名单、或者别的 mod 往页签里加灶台，这里要跟着补。
+
+原来的做法（自己枚举家具，再套两份从别的 mod 抄来的排除名单）已经删掉：名单和页签对不上，就会出现「填装能、排队不能」。
+
+### 5.2 候选表与准入（IngredientPool.Collect）
+
+逐个容器读物品（`ItemManager.GetItemDataList(owner)`），取料池里的每一件都进候选表，带两个标志，选料和诊断再按标志挑：
+
+| `IngredientCandidate` | 说明 |
 |---|---|
-| `Config_Furniture.BagId` 在功能包名单里 | 1008、1009、1010、2003、3001、1050、1060、1014、10001、10004、5001–5009、5011、5014、5015、5017、5020、115004（无人机货舱与中控台、备料格、材料堆、围栏、吊篮、门窗床、垃圾桶、厨房电器、老鼠笼、粉碎机、口粮压制机、暖房工程台、酿酒桶） |
-| `Furniture.AgentConfigId` 在功能家具名单里 | 313、80033、80164、1024–1028、42033、66196、330、384、389、9126（自制工具台、载具、染料桶、材料堆） |
-| `Config_Furniture.CookFurnitureID > 0` | 烹饪家电 |
-| `CompostConfig.IsCompostBin(AgentConfigId)` 为真 | 堆肥箱；这个方法声明在 `CompostConfig` 上，不在 `ItemManager` 上 |
+| `Cookable` | 官方 `IsCookableIngredient` 的配置三项：`Category == 1`、`CanCook`、`CutProductId <= 0`（大件要先切割）；配置查不到是 false |
+| `Locked` | `ItemData.Locked`；只对 `Cookable` 的读 |
+| `Id`、`TimeLeft`、`Count`、`UseTimes`、`Tier` | 只对 `Cookable` 且没锁的读，其余是 0 |
+| `ConfigId`、`SubCategory` | 每件都读 |
 
-名单来自制作队列 `MaterialPicker` 和 CabinetEverywhere 的实证清单。灶台台面一律不进池：台面的主人就是灶台家具实例，灶台家具的包（5001–5006、5011）在功能包名单里，`CookFurnitureID > 0` 再兜一层。
+准入 = `Cookable` 且没锁（`IngredientPicker.Admitted`）。只有通过准入的参与选料和余量计算，没通过的留在表里只给失败诊断计数（§5.4）。
 
-家具清单缓存 5 秒（`Time.unscaledTime`），队长背包不受缓存影响；每次返回新表，调用方改不到缓存。扫描抛异常时打一条 `[CookQueue.Pool]` 告警，这一轮按中断前已收集到的部分清单算。选料器其余路径不打日志。
+**不看保质期**（2026-12-12 作者裁定）：已经变质的食材（`OriginalTimeLeft > 0` 且 `TimeLeft <= 0`）照样能选，保质期只决定先用谁（§5.3）。官方填装不看这一条，队列原先自己加的「变质不选」已删。
 
-### 5.2 准入条件（IngredientPool.Collect）
-
-逐个容器读物品（`ItemManager.GetItemDataList(owner)`），下面的条件全部满足才进候选表：
-
-- 官方填装同款（`IsCookableIngredient`）：`Config_Item.Category == 1`、`CanCook`、`CutProductId <= 0`（大件要先切割）、`ItemData.Locked == false`。
-- 没变质：`OriginalTimeLeft > 0 && TimeLeft <= 0`（有过保质期但剩余不大于 0）不选。官方填装不看这一条，是队列自己加的；属于推断，实机点检第 ⑤ 项核实。
-
-`ItemCount` 不在这一步过滤：`ItemCount == 1` 的可以被选中，`ItemCount > 1` 的只用来判 `BigStack`（§5.4）。被别的任务占用多少（`claimed`）也不在这一步过滤：候选表里是全部满足准入条件的食材，余量在分组时算。
+`ItemCount` 不在这一步过滤：`ItemCount == 1` 的可以被选中，`ItemCount > 1` 的只用来判 `BigStack`（§5.4）。被别的任务占用多少（`claimed`）也不在这一步过滤：余量在分组时算。
 
 物品的静态属性（`Category`、`CanCook`、`CutProductId`、`SubCategory`、档位）按 configId 缓存在托管字典里，重选频繁时不反复查表。
-产出的候选表是托管结构 `IngredientCandidate`（`Id`、`ConfigId`、`SubCategory`、`Tier`、`TimeLeft`、`Count`、`UseTimes`），顺序就是取料池的顺序。游戏对象只在取料池这一层出现，Il2Cpp 的列表和字典不长期持有。
+产出的候选表是托管结构 `IngredientCandidate`，顺序就是取料池的顺序。游戏对象只在取料池这一层出现，Il2Cpp 的列表和字典不长期持有。
 
 ### 5.3 固定菜谱与标签菜谱（IngredientPicker.Group）
 
@@ -145,8 +159,8 @@
 同类候选的先后，先比较的优先；候选必须是还有余量的实例，先后规则本身没变：
 
 1. 标签菜谱且 `Tier` 不是 0：档位编号小的优先。
-2. 剩余保质期（`TimeLeft`）大于 0 的排在 `TimeLeft <= 0` 的前面（`TimeLeft <= 0` 当作不坏）；都大于 0 时剩余小的优先。
-3. 前两条都分不出：按候选表顺序，也就是先背包、再家具枚举顺序。
+2. 剩余保质期（`TimeLeft`）大于 0 的排在 `TimeLeft <= 0` 的前面（先用还来得及用的；不放坏的和已经变质的都排在后面）；都大于 0 时剩余小的优先。
+3. 前两条都分不出：按候选表顺序，也就是先背包、再按页签顺序。
 
 固定菜谱只用后两条。
 
@@ -161,6 +175,7 @@
 `missingText`：固定需求写食材名，顿号连接，同名只写一次，先缺的排前面；标签需求写「符合标签的食材」。
 
 100 黑暗料理不可排队：它不是一道菜，虽然表快照里各普通灶台的 `AllowedRecipes` 都含它、需求件数是 0。`StoveAllows` 对它恒为 false，`AllowedRecipes` 的结果里也不带它；`Pick` 对它返回 `Shortage`。
+
 
 ## 6. 灶台接口（StoveOps.cs）
 
@@ -233,7 +248,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 `FastPoll` 每帧做三件事：
 
-1. **世界重建检测**：`BattleLogicWorld` 实例和上次记下的不是同一个（新实例非空）→ 清空队列、账本、在制表、待领表，打一行 `世界重建：队列清空`。世界为空（主菜单）时什么都不做、也不清，等新实例出现再清。
+1. **世界重建检测**：`BattleLogicWorld` 实例和上次记下的不是同一个（新实例非空）→ 清空队列、账本、在制表、待领表、取料池的页签快照，打一行 `世界重建：队列清空`。世界为空（主菜单）时什么都不做、也不清，等新实例出现再清。
 2. **完成检测**（帧级，不等节流）：对在制表里的每个灶台读 `State`，回到 `Idle` 的按 §7.3 处理。某一台读状态抛异常只跳过它，并让完成检测歇 0.5 秒，不逐帧刷日志。
 3. **0.5 秒节流进 `Poll`**：先看界面开关沿（§7.5），再对每个有任务的灶台依次走 ①–⑤。一个灶台这一轮抛异常只打断它自己，打一条告警，下一轮重来。
 
@@ -282,7 +297,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 **派发流程**（⑤）：
 
-1. 第一组里有实例找不到（`ItemManager.GetItemData` 为 null），或者还在但已经不在取料池的容器里（被玩家填到了某个灶台台面、放进了别的功能容器）→ 用 `Pick(recipeId, Left, claimed)` 重选全部剩余份数。选不齐 → 挂起「食材不足（缺：X）」，本轮结束。
+1. 第一组里有实例找不到（`ItemManager.GetItemData` 为 null），或者还在但已经不在取料池的容器里（被玩家填到了某个灶台台面、放进了页签上没有的容器，或者它所在柜子的页签被收起来、上了锁）→ 用 `Pick(recipeId, Left, claimed)` 重选全部剩余份数。选不齐 → 挂起「食材不足（缺：X）」，本轮结束。
 2. `MoveToBench` 返回 false → 挂起「食材搬不上台面」（不自动重试，见 §7.4）。
 3. `Validate` 返回 false → 挂起「灶台不认这组食材」。
 4. `Start` 返回 false：`HeatOk` 说是停电 → 这个灶台暂停「停电」，任务留在 `Queued`，来电后自己继续；判成黑暗料理 → 挂起「灶台把这道菜判成了黑暗料理」；其余 → 挂起「灶台拒绝开火」。
@@ -334,7 +349,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 `Poll` 开头看烹饪界面（`ReduxUISystem.IsUIActive(WebUI_Cooking 的类型)`，0.5 秒看一次）：
 
 - 从关变开：有队列在制且 `BattleLogicWorld.Instance.IsPause` 为 true → `OnResume()`，打一行日志。
-- 开着的时候：记下 `State_Web_Cooking.CurrentFurnitureId`。
+- 开着的时候：记下 `State_Web_Cooking.CurrentFurnitureId`，刷新取料池的页签快照（§5.1）。
 - 从开变关：对这个灶台调 `Resume`（解除「手动停止」）。
 - 派发成功时界面开着且世界是暂停的 → `OnResume()`（§7.3 第 5 步）。
 
@@ -432,7 +447,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 - 配置 `[Dev] SelfTestRecipe`（int，默认 0）：0 = 关；非 0 时烹饪界面第一次处于激活状态后跑一遍点检，这个值同时是点检用的菜谱 id（见下面 Task 3、Task 4、Task 5 的步骤）。`Enabled=false` 时这个键照样绑定，但没有帧循环，什么都不会发生。
 - `SelfTestHarness.Tick()` 由 `QueueTicker.Update` 每帧调用：配置为 0 直接返回；0.5 秒节流（`Time.unscaledTime`）；触发部分每个进程只做一次，开火成功后的出锅跟进不受这个闸门限制（Task 4 的步骤）。触发条件 = `BaseSingleton<ReduxUISystem>.IsInstanceCreated` 且 `Instance.IsUIActive(WebUI_Cooking 的类型)`；`IsUIActive` 包了 try/catch，抛异常当作界面没开。`WebUI_Cooking` 的 `Il2CppSystem.Type` 放在静态只读字段里，只取一次。
 - Task 2 的步骤：建 3 条假任务（cooking / queued / blocked，菜名带中文、引号、反斜杠）挂到假灶台 id -1 上，调一次 `SnapshotJson`，打一行 `[CookQueue.SelfTest] 快照: {...}`。
-- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：选两个菜谱各跑一次 `Pick(recipeId, 2, 空的 claimed, …)`。第一个：`SelfTestRecipe` 的值是 `_Config_CookingRecipe_Dict` 里存在的菜谱 id 时就用它，否则退回 id 最小的 `SpecificItems` 非空的菜谱；哪一个先打一行 `[CookQueue.SelfTest] 点检菜谱 <菜谱名>(<id>)：<原因>` 说明用的是哪个、为什么，原因是「按 SelfTestRecipe 指定」或「非有效菜谱 id（SelfTestRecipe=<值>），退回 id 最小的固定菜谱」。第二个固定是 id 最小的 `TagCombo` 非空的菜谱。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
+- Task 3 的步骤（接在快照那一行之后、删假灶台之前）：选两个菜谱各跑一次 `Pick(recipeId, 2, 空的 claimed, …)`。第一个：`SelfTestRecipe` 的值是 `_Config_CookingRecipe_Dict` 里存在的菜谱 id 时就用它，否则退回 id 最小的 `SpecificItems` 非空的菜谱；哪一个先打一行 `[CookQueue.SelfTest] 点检菜谱 <菜谱名>(<id>)：<原因>` 说明用的是哪个、为什么，原因是「按 SelfTestRecipe 指定」或「非有效菜谱 id（SelfTestRecipe=<值>），退回 id 最小的固定菜谱」。第二个固定是 id 最小的 `TagCombo` 非空的菜谱。每个菜谱打一行 `[CookQueue.SelfTest] 选料 <菜谱名>(<id>)：`，成功时写每一组里每件食材的名字、所在 owner id（十六进制）、`TimeLeft`、档位；失败时写 `fail` 和 `missingText`。另打一行 `[CookQueue.SelfTest] 取料池 <数量> 个容器 0x…`（取料池现在是烹饪页签的快照，§5.1；快照跟着运行器 0.5 秒一轮刷新，自检在界面刚打开那一拍触发时可能只刷到队长背包，要开界面约半秒后的那一行才是全量）。这几步各自包了 try/catch，某一步抛异常只打一条 `[CookQueue.SelfTest] <步骤> 点检异常: …` 告警，不挡后面的步骤。
 - Task 4 的步骤（接在取料池那一行之后）：对当前打开的灶台，用「点检菜谱」真的做一道菜。灶台 id 取烹饪界面状态 `State_Web_Cooking.CurrentFurnitureId`（`ReduxUISystem.GetStateByUI(WebUI_Cooking 的类型)`，模板 `QueueUi.ToolTableState()` 同款写法，取不到按 0 算）。每一步打一行 `[CookQueue.SelfTest] 灶台 …`：
   - 前置：灶台找得到、`CookingComponent.State == Idle`、台面是空的。任何一条不满足就打「灶台当前不空闲或台面不空，跳过开火点检」，什么都不动。
   - 灶台的 `CookCfg.CookMode` 不是 0（火锅、压制）也跳过，另打一行原因：队列只支持普通模式，给火锅灶台发开火通知会走进官方的火锅流程。

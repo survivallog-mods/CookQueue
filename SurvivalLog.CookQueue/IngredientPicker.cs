@@ -85,7 +85,10 @@ internal static class IngredientPicker
         var groups = new List<List<long>>(portions);
         var free = new Dictionary<long, int>();
         foreach (var c in table)
+        {
+            if (!Admitted(c)) continue;
             free[c.Id] = Math.Max(1, c.UseTimes) - (claimed != null && claimed.TryGetValue(c.Id, out var n) ? n : 0);
+        }
         var taken = new HashSet<long>();
         var missing = new List<int>();
         bool missingTag = false, bigStack = false;
@@ -123,7 +126,7 @@ internal static class IngredientPicker
         for (int i = 0; i < table.Count; i++)
         {
             var c = table[i];
-            if (c.Count != 1 || free[c.Id] <= 0 || taken.Contains(c.Id) || !Matches(c, key, byTag, recipeTier)) continue;
+            if (!Admitted(c) || c.Count != 1 || free[c.Id] <= 0 || taken.Contains(c.Id) || !Matches(c, key, byTag, recipeTier)) continue;
             if (best < 0 || RanksBefore(c, table[best], byTag, recipeTier)) best = i;
         }
         if (best < 0) return false;
@@ -136,9 +139,12 @@ internal static class IngredientPicker
     private static bool HasStack(List<IngredientCandidate> table, int key, bool byTag, int recipeTier)
     {
         for (int i = 0; i < table.Count; i++)
-            if (table[i].Count > 1 && Matches(table[i], key, byTag, recipeTier)) return true;
+            if (Admitted(table[i]) && table[i].Count > 1 && Matches(table[i], key, byTag, recipeTier)) return true;
         return false;
     }
+
+    private static bool Admitted(IngredientCandidate c) => c.Cookable && !c.Locked;
+
 
     private static bool Matches(IngredientCandidate c, int key, bool byTag, int recipeTier) =>
         byTag ? c.SubCategory == key && (recipeTier == 0 || c.Tier >= recipeTier) : c.ConfigId == key;
