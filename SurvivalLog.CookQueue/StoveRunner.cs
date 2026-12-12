@@ -27,6 +27,7 @@ internal static class StoveRunner
     {
         public CookTask Task;
         public List<long> BenchIds = new();
+        public List<string> Names = new();
     }
 
     private static readonly Dictionary<long, Active> _active = new();
@@ -178,10 +179,11 @@ internal static class StoveRunner
                     reason = BlockStart;
                     if (StoveOps.Start(f, t.RecipeId, StoveOps.CookDuration(t.RecipeId, cfg), out var dark))
                     {
-                        _active.Add(id, new Active { Task = t, BenchIds = benchIds });
+                        var names = benchIds.Select(x => IngredientPicker.ItemName(x) ?? Hex(x)).ToList();
+                        _active.Add(id, new Active { Task = t, BenchIds = benchIds, Names = names });
                         t.Status = TaskStatus.Cooking;
                         Info("派发 #" + t.TaskId + " " + t.DishName + " 第 " + (t.Total - t.Left + 1) + "/" + t.Total
-                            + " 份：上台面 " + Names(benchIds) + "（灶台 " + Hex(id) + "）");
+                            + " 份：上台面 " + string.Join("、", names) + "（灶台 " + Hex(id) + "）");
                         if (_uiOpen) ResumeWorld("派发后界面开着");
                         return;
                     }
@@ -265,13 +267,48 @@ internal static class StoveRunner
         if (mine.Count != rec.BenchIds.Count)
         {
             Block(t, BlockInterrupted);
-            Info("打断 #" + t.TaskId + "：台面剩 " + mine.Count + "/" + rec.BenchIds.Count + " 件，退回背包 " + ok + " 件");
+            Info("打断 #" + t.TaskId + "：台面剩 " + mine.Count + "/" + rec.BenchIds.Count + " 件，退回背包 " + ok + " 件；台面现有 "
+                + BenchText(f) + "；本份食材下落 " + WhereText(rec.BenchIds, rec.Names));
             return;
         }
         Pause(stove, QueueState.PauseManual, false);
         Pop(ok == mine.Count ? "这一份已停止，食材退回背包" : "这一份已停止，有食材留在灶台台面（背包放不下）");
         Info("手动停止 #" + t.TaskId + " " + t.DishName + "：食材退回背包 " + ok + " 件");
         FinishPortion(stove, t, false);
+    }
+
+    private static string BenchText(Furniture f)
+    {
+        try
+        {
+            var parts = new List<string>();
+            foreach (var item in StoveOps.Bench(f))
+                parts.Add((IngredientPicker.ItemName(item.InstanceId) ?? Hex(item.InstanceId)) + "×" + item.ItemCount);
+            return parts.Count > 0 ? string.Join("、", parts) : "无";
+        }
+        catch (Exception e) { return "读不到（" + e.Message + "）"; }
+    }
+
+    private static string WhereText(List<long> ids, List<string> names)
+    {
+        long bag = 0;
+        try { bag = ActionDispatcher.GetLeadingRoleAgentId(); } catch { }
+        var im = IngredientPool.IM();
+        var parts = new List<string>();
+        for (int i = 0; i < ids.Count; i++)
+        {
+            long id = ids[i];
+            string name = IngredientPicker.ItemName(id) ?? (i < names.Count ? names[i] : null) ?? Hex(id);
+            string where;
+            try
+            {
+                var item = im?.GetItemData(id);
+                where = item == null ? name + "=已不存在" : name + "=" + (item.OwnerId == bag ? "在背包" : "在 " + Hex(item.OwnerId));
+            }
+            catch (Exception e) { where = name + "=读不到（" + e.Message + "）"; }
+            parts.Add(where);
+        }
+        return string.Join("、", parts);
     }
 
     private static void FinishPortion(StoveQueue stove, CookTask t, bool done)
@@ -360,9 +397,6 @@ internal static class StoveRunner
             if (ids.Contains(item.InstanceId)) mine.Add(item);
         return mine;
     }
-
-    private static string Names(List<long> ids) =>
-        string.Join("、", ids.Select(x => IngredientPicker.ItemName(x) ?? Hex(x)));
 
     private static void Pause(StoveQueue stove, string reason, bool pop = true)
     {
