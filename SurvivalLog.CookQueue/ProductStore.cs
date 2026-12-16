@@ -34,7 +34,8 @@ internal static class ProductStore
                 var tag = AgentTools.GetAgentComponent<FurnitureTagComponent>(furn);
                 var box = new Box { F = furn, Tag = tag != null && !tag.IsRuleEmpty() ? tag : null };
                 if (box.Tag != null) tagged.Add(box);
-                if (ItemManager.IsFridge(furn)) fridges.Add(box);
+                var cfg = IngredientPool.CM()?.Get_Config_Furniture(furn.AgentConfigId);
+                if (cfg != null && ItemManager.IsFridgeConfig(cfg)) fridges.Add(box);
             }
         float hours = StoveOps.NowHours();
         var count = new Dictionary<string, int>();

@@ -223,7 +223,7 @@
 | `Move(id, from, to)` | 把一件物品从 `from` 容器搬进 `to` 容器。按位置核验：物品不在 `from` 了才算搬成 | `ItemManager.TryQuickMoveItems([id], from, to, silent: true)`、`ItemManager.GetItemData(id).OwnerId` |
 | `Drop(f, items)` | 逐件丢在灶台脚下，返回成功件数；抛异常按这一件没丢成处理 | `DropItemManager.DropItemFromBagAt(item.InstanceId, 灶台位置, f.MapConfigId)`、`BattleLogicWorld._DropItemManager`、`TransformComponent.Position`（没有TransformComponent 就是原点） |
 
-interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私有）、`Furniture.ValidateClientRecipeIds`（私有）、`CookingTierResolver.ResolveIngredientTier`（私有静态）、`ItemManager.IsQuickStoreContainer` / `IsFridge`（私有静态）、`BattleLogicWorld.IsPause` / `_ItemManager` / `_AgentManager` / `_PowerManager`（internal）、`BattleLogicWorld._GameTimeManager` / `_DropItemManager`（私有）。其余都是公开成员。通知枚举值、`CookingStartData` 的字段形状和这两个私有方法登记在套件仓的 `suite	ools\gamekb\moddeps.json`。
+interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私有）、`Furniture.ValidateClientRecipeIds`（私有）、`CookingTierResolver.ResolveIngredientTier`（私有静态）、`BattleLogicWorld.IsPause` / `_ItemManager` / `_AgentManager` / `_PowerManager`（internal）、`BattleLogicWorld._GameTimeManager` / `_DropItemManager`（私有）。其余都是公开成员。通知枚举值、`CookingStartData` 的字段形状和这两个私有方法登记在套件仓的 `suite	ools\gamekb\moddeps.json`。
 
 ### 6.1 搬上台面与退回
 
@@ -397,7 +397,7 @@ interop 直达的非公开成员：`ItemManager.OnCookingQuickMoveSilent`（私�
 
 出锅后台面必须清空才能派发下一份（§6.4），台面上的东西由 `ProductStore.Store(f, items)` 放走。作者 2026-12-12 裁定的顺序：带匹配标签的容器 → 冰箱 → 背包 → 丢地上。候选、匹配和排序都用官方「一键归置」的判定，成品会去到游戏自己认可的那个容器。
 
-1. **候选容器**（每次归置现取一次）：`AgentManager.GetFurnituresWithBag(0, onlyVisible: true, useHomeGroup: true, floorScope: false)`，再过 `ItemManager.IsQuickStoreContainer`，和官方 `CollectQuickStoreContainers`（0x2796170）是同一次调用：家园全部地图上可见、带包的家具，且 `HomeScopeHelper.IsReachableContainer` 成立（所在的地图点已解锁，并且所在区域已解锁或配置在官方的豁免名单里）。排除这台灶台自己，也排除别的灶台（带 `CookingComponent` 的家具，它们的包是台面）。带标签规则的（`FurnitureTagComponent` 存在且 `IsRuleEmpty` 为假）进「标签柜」名单，`ItemManager.IsFridge` 为真的进「冰箱」名单，同一个家具可以同时在两份名单里。
+1. **候选容器**（每次归置现取一次）：`AgentManager.GetFurnituresWithBag(0, onlyVisible: true, useHomeGroup: true, floorScope: false)`，再过 `ItemManager.IsQuickStoreContainer`，和官方 `CollectQuickStoreContainers`（0x2796170）是同一次调用：家园全部地图上可见、带包的家具，且 `HomeScopeHelper.IsReachableContainer` 成立（所在的地图点已解锁，并且所在区域已解锁或配置在官方的豁免名单里）。排除这台灶台自己，也排除别的灶台（带 `CookingComponent` 的家具，它们的包是台面）。带标签规则的（`FurnitureTagComponent` 存在且 `IsRuleEmpty` 为假）进「标签柜」名单，`ItemManager.IsFridgeConfig`（家具配置行）为真的进「冰箱」名单，同一个家具可以同时在两份名单里。
 2. **标签柜**：对每件物品，逐个容器调 `FurnitureTagComponent.TryGetPutRank(家具配置 id, Config_Item, 剩余保质期天数, out level, out specificity)`，等价于官方 `FurnitureTagRules.TryGetMatchRank(TagIds, cfg, remainDays, FurnitureTagMatchPurpose.PutIn, …)`。剩余保质期天数 = `ItemManager.GetRemainingShelfDays(cfg, item, nowHours)`，`nowHours` = `StoveOps.NowHours()`（官方同款换算）。匹配的按 `level` 升序、`specificity` 降序、实例 id 依次试，搬进第一个搬得进去的就停。「菜品」标签（1002）匹配的就是各菜谱的成品 id；剩余保质期只影响「需冷藏」这一类规则。
 3. **冰箱**：标签柜都放不进（或没有匹配的），再按冰箱名单试，上一步已经试过的跳过。带标签的冰箱标签不匹配时，这一步照样按冰箱再试一次——官方一键归置只把没打标签的冰箱当兜底，这里按作者的意思放宽到所有冰箱。
 4. **背包，然后丢地上**：还留在台面的先 `ReturnToBag` 逐件退回队长背包；仍留在台面的 `Drop` 丢在灶台脚下（官方领取 `DoCookingProductPickup` 的同款兜底）。所以没有「背包已满」这种暂停。

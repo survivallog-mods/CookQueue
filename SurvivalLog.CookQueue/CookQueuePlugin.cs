@@ -14,7 +14,7 @@ public sealed class CookQueuePlugin : BasePlugin
 {
     public const string Guid = "com.local.survivallog.cookqueue";
     public const string Name = "CookQueue";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 
     internal static new ManualLogSource Log;
     internal static ConfigEntry<bool> CfgEnabled;
