@@ -88,7 +88,7 @@ if ($PackageOnly) { Write-Host ('package-only done: ' + $zip); exit 0 }
 # the whole ledger to a single row is the most expensive failure in this file. At that point the
 # GitHub release has not been published yet, so there is no half-done state.
 # Rows of the same version are dropped first (re-release after a deleted release must not double rows).
-$cosBase = 'https://survival-log-1302318873.cos.ap-shanghai.myqcloud.com'
+$cosBase = 'https://static.nightmods.cn'
 $versPath = Join-Path $env:TEMP ('versions_' + $modName + '.json')
 $vrows = New-Object System.Collections.Generic.List[object]
 try {
