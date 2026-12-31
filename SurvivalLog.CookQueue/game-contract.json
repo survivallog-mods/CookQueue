@@ -1,0 +1,34 @@
+{
+  "contractSpec": 1,
+  "verifiedGamekb": "",
+  "hooks": [
+    { "type": "GameCore.HotUpdate.ReduxUI.Reducer_Web_Cooking", "member": "SelectItemsByTagTiered", "kind": "harmony", "sig": "(State_Data_Item,long,long,List<int>,int,HashSet<int>,bool)", "ret": "List<long>", "static": true, "why": "Prefix 扩展标签菜谱填装取料到全部未锁页签（依赖 __args[2..5] 位置）" }
+  ],
+  "events": [
+    { "kind": "notify", "name": "EnumNotify_Cooking.CookingStart", "value": 17006, "why": "派发灶台开火启动烹饪" },
+    { "kind": "notify", "name": "EnumNotify_Cooking.CookingStop", "value": 17008, "why": "取消或失败回退时停火" },
+    { "kind": "redux", "name": "Ac_Cooking_UIAction", "why": "派发 Action 4/2/0 同步烹饪界面开火/恢复/停火态" },
+    { "kind": "redux", "name": "Ac_PopText_AddPopText", "why": "入队/取消/暂停原因飘字" }
+  ],
+  "tables": [
+    { "table": "Config_CookingRecipe", "cols": ["SpecificItems", "TagCombo", "Tier", "CookTime", "RecipeName", "RecipeName_Local"] },
+    { "table": "Config_Furniture", "accessor": "Get_Config_Furniture" },
+    { "table": "Config_Item", "accessor": "Get_Config_Item", "cols": ["Category", "CanCook", "CutProductId", "SubCategory", "ItemName", "ItemName_Local"] },
+    { "table": "Config_ItemSubCategory", "accessor": "Get_Config_ItemSubCategory", "cols": ["Name_Local"] }
+  ],
+  "enums": [
+    { "type": "GameCore.HotUpdate.Battle.Logic.CookingState", "used": [0, 1], "watchNew": true, "why": "Idle=0/Running=1 判定灶台空闲、开工与出锅" }
+  ],
+  "webui": {
+    "pages": [
+      { "dir": "Cooking", "mode": "inject", "anchors": ["id=\"cookingSystem\"", "id=\"modalOverlay\"", "id=\"recipeList\"", "id=\"recipePanelTitle\"", ".cooking-system", ".hotpot-view", ".right-panel", ".book-item", ".book-nm", ".craft-locked", ".recipe-variants", ".variant-cost", ".dish-fav"], "globals": ["renderRecipeListFromData(1)", "showCookingModal(1)", "closeModal(0)"], "vueState": ["State.lastRecipes", "State.workbenchName"], "risk": "包装菜谱渲染与弹窗函数，临时清空 body.style.zoom 量宽并触发 resize" }
+    ],
+    "watchPatterns": ["body\\.style\\.zoom", "createViewportFit"]
+  },
+  "chains": [
+    "Reducer_Web_Cooking.SelectItemsByTagTiered -> FillPatch.Prefix -> 全部未锁页签标签菜谱填装",
+    "StoveOps.MoveToBench(OnCookingQuickMoveSilent) -> Furniture.ValidateClientRecipeIds -> EnumNotify_Cooking.CookingStart -> CookingUiSync(Ac_Cooking_UIAction)",
+    "CookingComponent.State==Idle && HasPendingProduct -> ProductStore.Store(TryGetPutRank/IsFridgeConfig/TryQuickMoveItems/DropItemFromBagAt)",
+    "State_Web_Cooking.BagTabs/CurrentFurnitureId -> CookQueueUi -> cookqueue.{core,rows,panel}.js"
+  ]
+}
